@@ -1,0 +1,37 @@
+# Rust build artifacts
+target/
+
+# Minified frontend build output (produced by `cd frontend && pnpm build`)
+/static/
+
+# Data directory (runtime files)
+data/
+
+# SQLite database
+*.db
+*.db-shm
+*.db-wal
+
+# Configuration with secrets
+config.toml
+
+# Local test environment (offline OIDC + seeded DB, see repo notes)
+.test-env/
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# OS generated files
+Thumbs.db
+ehthumbs.db
+
+.venv/

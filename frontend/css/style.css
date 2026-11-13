@@ -1,0 +1,1763 @@
+/* ── OneShare UI — sample/zline_sso design language ──
+   Monospace / brutalist: CSS tokens, prefers-color-scheme dark mode,
+   background-contrast panels + inverted-block headings, minimal lines. */
+
+/* ── Design tokens (SSO 配色, 同 sample) ── */
+:root {
+  --bg: #ffffff;
+  --text: #1a1a1a;
+  --line: #1a1a1a;
+  --secondary-bg: #f2f2f2;
+  --secondary-text: #666666;
+  --input-bg: #f2f2f2;
+  --accent: #000000;
+  --accent-text: #ffffff;
+  --error: #e63946;
+  --muted: #666666;
+  --drop-highlight: #c9c9c9;
+  --shadow: rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --text: #eeeeee;
+    --line: #444444;
+    --secondary-bg: #1e1e1e;
+    --secondary-text: #888888;
+    --input-bg: #1e1e1e;
+    --accent: #eeeeee;
+    --accent-text: #121212;
+    --error: #ff6b6b;
+    --muted: #888888;
+    --drop-highlight: #333333;
+    --shadow: rgba(0, 0, 0, 0.5);
+  }
+}
+
+@font-face {
+  font-family: sarasa;
+  src: url('/font.woff')
+}
+
+/* ── Reset & base ── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+::-webkit-scrollbar {
+  width: 3px;
+  transition: ease .5s;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--text);
+}
+::-webkit-scrollbar-track {
+  background: var(--line);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+html,
+body {
+  min-height: 100vh;
+}
+
+body {
+  font-family: sarasa, system-ui;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-tap-highlight-color: transparent;
+}
+
+a {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+a:hover {
+  text-decoration: none;
+}
+
+/* ── Feather icons (inline SVG, inherit currentColor) ── */
+.feather {
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+  flex-shrink: 0;
+}
+
+.brand .feather {
+  width: 20px;
+  height: 20px;
+  vertical-align: -4px;
+}
+
+.btn .feather {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+
+.btn-icon .feather {
+  width: 14px;
+  height: 14px;
+}
+
+.file-icon .feather {
+  width: 15px;
+  height: 15px;
+}
+
+.path-nav .feather {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+
+.ctx-item .feather {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+.transfers-header .feather {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+
+.modal-header .feather,
+.admin-header .feather {
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+}
+
+.modal-close .feather {
+  width: 15px;
+  height: 15px;
+  vertical-align: -2px;
+}
+
+.member-tag .feather,
+.member-summary .feather {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  margin-right: 3px;
+}
+
+/* ── Header (secondary-bg 色块, 去掉底部横线) ── */
+#header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 20px;
+  background: var(--secondary-bg);
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+.brand {
+  font-size: 20px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.path-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.path-nav a {
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.path-nav a:hover {
+  color: var(--text);
+}
+
+/* Drag & drop move: a breadcrumb ancestor link being hovered as a drop
+   target (Home is never a target). Solid line + a brighter-than-panel fill,
+   so it stands out without hiding the text. */
+.path-nav a.drop-target {
+  background: var(--drop-highlight);
+  outline: 1px solid var(--line);
+  outline-offset: 0;
+}
+
+.path-nav .sep {
+  color: var(--muted);
+}
+
+.path-nav .cur {
+  color: var(--text);
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.user-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* ── Buttons ── */
+.btn {
+  padding: 8px 14px;
+  background: var(--bg);
+  color: var(--text);
+  border: 0px solid var(--line);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.btn:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn:active {
+  opacity: 0.7;
+}
+
+.btn:disabled {
+  background: var(--input-bg);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-primary:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+  opacity: 0.85;
+}
+
+.btn-danger {
+  background: var(--error);
+  color: #ffffff;
+  border-color: var(--error);
+}
+
+.btn-danger:hover {
+  background: var(--error);
+  color: #ffffff;
+  opacity: 0.85;
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.btn-icon {
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.btn-admin {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ── Toolbar (色块背景, 去横线) ── */
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--secondary-bg);
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ── File list ── */
+.file-list {
+  padding: 0;
+}
+
+.file-list {
+  position: relative;
+}
+
+.file-row {
+  display: grid;
+  grid-template-columns: 30px 40px minmax(0, 1fr) 90px 170px 42px;
+  align-items: center;
+  gap: 0;
+  padding: 12px 20px;
+  cursor: default;
+  transition: background 0.15s ease, transform 0.18s ease, opacity 0.18s ease, box-shadow 0.2s ease;
+  /* Touch: prevent iOS long-press text-selection callout and text highlight
+     while the long-press → context-menu gesture is active. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.file-row > * {
+  min-width: 0;
+}
+
+.file-row:hover {
+  background: var(--secondary-bg);
+}
+
+.file-row.selected {
+  background: var(--secondary-bg);
+}
+
+.file-row.selected > .file-check {
+  color: var(--text);
+}
+
+.file-row.header {
+  position: sticky;
+  top: 60px;
+  z-index: 12;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: 0 1px 0 var(--line);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.file-row.header .file-actions {
+  width: 42px;
+  margin-left: 0;
+  justify-content: flex-end;
+}
+
+.file-header-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.file-header-cell.file-name,
+.file-header-cell.file-size,
+.file-header-cell.file-mtime {
+  width: 100%;
+  min-width: 0;
+}
+
+.file-header-cell.file-size,
+.file-header-cell.file-mtime {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.file-header-cell.active {
+  color: var(--text);
+}
+
+.sort-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--text);
+}
+
+.sort-indicator .feather {
+  width: 10px;
+  height: 10px;
+  vertical-align: middle;
+}
+
+.file-icon {
+  width: 40px;
+  font-size: 15px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.file-size {
+  text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.file-mtime {
+  text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.file-row.dir {
+  cursor: pointer;
+}
+
+/* Drag & drop move: the row being dragged is dimmed; a folder row under the
+   pointer is outlined as the drop target. */
+.file-row.dragging {
+  opacity: 0.45;
+  transform: scale(0.995);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.file-row.drop-target {
+  /* Crisp solid line + a clearly-visible fill (brighter than the panel tone
+     but not the text color), so the drop target stands out while the row
+     text stays readable in both themes. */
+  background: var(--drop-highlight);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transform: translateY(-1px);
+}
+
+/* Blank-area drop target: dropping on the list's empty space moves the item
+   into the current directory. */
+.file-list.drop-current {
+  background: var(--drop-highlight);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+
+.loading,
+.empty {
+  text-align: center;
+  padding: 60px 20px;
+  color: var(--muted);
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.file-actions {
+  display: flex;
+  gap: 6px;
+  width: 42px;
+  justify-content: flex-end;
+  margin-left: 12px;
+  flex-shrink: 0;
+}
+
+/* ── Multi-select（多选）── */
+.file-check {
+  width: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.file-check:hover {
+  color: var(--text);
+}
+
+/* Floating batch-action bar, shown while entries are selected. */
+.selection-bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 14px;
+  box-shadow: 0 4px 16px var(--shadow);
+  z-index: 90;
+}
+
+.selection-bar span {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* ── Share links（分享）── */
+.share-form label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 14px;
+}
+
+.share-note {
+  color: var(--muted);
+  font-size: 0.85em;
+  margin: 6px 0;
+}
+
+/* Match the admin-form controls: the raw browser default looked broken next
+   to the themed inputs/buttons in the dialog. */
+.share-form select,
+.share-result input {
+  padding: 9px 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: 0;
+}
+
+.share-form select {
+  min-width: 140px;
+}
+
+.share-form select:focus,
+.share-result input:focus {
+  background: var(--bg);
+}
+
+.share-result {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.share-result input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Share-mode header badge (replaces the login/logout slot for receivers). */
+.share-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ── Share management（我的分享）── */
+.shares-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.share-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.share-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.share-name {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.share-meta a {
+  color: var(--muted);
+}
+
+.share-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shares-empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 40px 20px;
+  font-size: 14px;
+}
+
+/* ── Drag overlay ── */
+.drag-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--input-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  border: 2px dashed var(--line);
+}
+
+.drag-message {
+  font-size: 20px;
+  color: var(--text);
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+
+/* ── Context menu ── */
+.ctx-menu {
+  position: fixed;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 4px 0;
+  min-width: 180px;
+  z-index: 200;
+  box-shadow: 0 10px 30px var(--shadow);
+  transform-origin: top left;
+  animation: oneshare-menu-in 0.12s ease both;
+}
+
+@keyframes oneshare-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ctx-item {
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  /* Touch: no double-tap zoom delay / viewport-scaled taps on menu items. */
+  touch-action: manipulation;
+}
+
+.ctx-item:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.ctx-danger {
+  color: var(--error);
+}
+
+.ctx-danger:hover {
+  background: var(--error);
+  color: #ffffff;
+}
+
+/* ── Modal ── */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 300;
+  padding: 20px;
+  animation: oneshare-fade-in 0.18s ease both;
+}
+
+.modal {
+  background: var(--bg);
+  width: 100%;
+  max-width: 460px;
+  border: 1px solid var(--line);
+  box-shadow: 0 18px 50px var(--shadow);
+  animation: oneshare-pop-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+
+/* Large dialogs (file detail / preview / editor). */
+.modal.wide {
+  max-width: min(880px, 94vw);
+}
+
+@keyframes oneshare-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes oneshare-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 标题栏沿用 sample 的“反色色块”, 去掉底部横线 */
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  background: var(--text);
+  color: var(--bg);
+  text-transform: uppercase;
+  font-weight: 900;
+  letter-spacing: 2px;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.modal-close {
+  background: none;
+  border: none;
+  color: var(--bg);
+  opacity: 0.7;
+  font-size: 1.4em;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.modal-close:hover {
+  opacity: 1;
+  color: var(--bg);
+}
+
+#modal-body {
+  padding: 20px;
+}
+
+#modal-body label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+#modal-body input {
+  width: 100%;
+  padding: 12px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+  outline: 0;
+  transition: background 0.2s;
+}
+
+#modal-body input:focus {
+  background: var(--bg);
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+}
+
+/* ── File detail / inline preview / online editor ── */
+/* The file page (click a file → opens a page, like entering a folder). */
+.file-view {
+  padding: 20px 24px;
+}
+
+.file-view-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+
+.file-view-title {
+  font-size: 15px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.file-detail-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+  font-size: 12px;
+}
+
+.meta-row {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.meta-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.meta-row span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-detail-preview {
+  border: 1px solid var(--line);
+  background: var(--secondary-bg);
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.media-preview {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+
+.media-preview img {
+  max-width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  display: block;
+}
+
+.media-preview video {
+  max-width: 100%;
+  max-height: 55vh;
+}
+
+.text-preview {
+  align-self: stretch;
+  width: 100%;
+  max-height: 55vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
+
+.text-editor {
+  display: block;
+  width: 100%;
+  min-height: 44vh;
+  resize: vertical;
+  border: none;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 12px 14px;
+  box-sizing: border-box;
+}
+
+.editor-actions {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+  box-sizing: border-box;
+}
+
+.file-detail-empty {
+  width: 100%;
+  padding: 34px 20px;
+  color: var(--muted);
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.file-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* ── Upload progress ── */
+.upload-progress {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 12px 16px;
+  min-width: 260px;
+  z-index: 150;
+}
+
+.progress-header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.progress-bar {
+  height: 8px;
+  background: var(--input-bg);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s;
+}
+
+/* Finalizing: all bytes flushed but the server hasn't confirmed COMPLETE yet
+   (a long phase on low-bandwidth / high-latency links). Shimmer the fill so
+   the bar keeps visibly moving instead of freezing at 99%. */
+.progress-fill.finalizing {
+  background: linear-gradient(90deg, var(--accent) 25%, rgba(255, 255, 255, 0.4) 50%, var(--accent) 75%);
+  background-size: 200% 100%;
+  animation: oneshare-shimmer 1.2s linear infinite;
+}
+@keyframes oneshare-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* Spinner for the "finalizing" status label. */
+.spin {
+  display: inline-block;
+  animation: oneshare-spin 1s linear infinite;
+  vertical-align: -0.125em;
+}
+@keyframes oneshare-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Admin panel ── */
+.admin-panel {
+  position: fixed;
+  inset: 20px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  z-index: 250;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 18px 50px var(--shadow);
+  animation: oneshare-panel-in 0.2s ease both;
+}
+
+@keyframes oneshare-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Respect users who opt out of motion: dialogs appear instantly. */
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay,
+  .modal,
+  .ctx-menu,
+  .admin-panel {
+    animation: none;
+  }
+}
+
+/* 反色色块标题栏, 去横线 */
+.admin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 16px;
+  background: var(--text);
+  color: var(--bg);
+}
+
+.admin-header h3 {
+  margin: 0;
+  text-transform: uppercase;
+  font-weight: 900;
+  font-size: 13px;
+  letter-spacing: 2px;
+}
+
+/* 标签页: 色块选中态, 去下划线 */
+.admin-tabs {
+  display: flex;
+  background: var(--secondary-bg);
+  overflow-x: auto;
+}
+
+.admin-tab {
+  padding: 12px 24px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 900;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.admin-tab:hover {
+  color: var(--text);
+}
+
+.admin-tab.active {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+#admin-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── Panel chrome: toolbar + forms ── */
+.admin-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.admin-search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 340px;
+  padding: 9px 12px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: 0;
+}
+
+.admin-search:focus {
+  background: var(--bg);
+}
+
+.admin-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+.admin-form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.admin-form input[type="text"],
+.admin-form select {
+  padding: 9px 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: 0;
+}
+
+.admin-form input[type="text"] {
+  flex: 1;
+  min-width: 140px;
+}
+
+.admin-form select {
+  min-width: 140px;
+}
+
+.admin-form input:focus,
+.admin-form select:focus {
+  background: var(--bg);
+}
+
+/* Edit mode: highlight the form so it's obvious an existing rule is being
+   edited rather than a new one added. */
+.admin-form.editing {
+  border: 1px solid var(--accent);
+  padding: 10px;
+}
+
+/* ── Tables (ACL, Users) ── */
+.admin-table {
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.admin-th,
+.admin-tr {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 0.7fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+}
+
+.admin-th {
+  background: var(--secondary-bg);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.admin-tr {
+  border-top: 1px solid var(--line);
+  transition: background 0.1s;
+}
+
+.admin-tr:hover {
+  background: var(--secondary-bg);
+}
+
+.admin-tr.editing {
+  background: var(--secondary-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.admin-empty {
+  padding: 24px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  border: 1px dashed var(--line);
+}
+
+.admin-loading {
+  padding: 24px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ACL row cells */
+.acl-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+}
+
+.acl-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.acl-type {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* Permission badge (monochrome, matches the design language) */
+.perm {
+  justify-self: start;
+  color: var(--accent);
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border: 1px solid var(--accent);
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.perm.admin {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+/* Action buttons column */
+.admin-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.admin-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ── Audit log rows ── */
+.audit-th,
+.admin-tr.audit-tr {
+  grid-template-columns: 150px 110px 110px 1fr 1.2fr;
+}
+
+.audit-ts {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.audit-user {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* Monochrome action badge; destructive events get the red outline. */
+.audit-action {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+  background: var(--secondary-bg);
+}
+
+.audit-action-danger {
+  color: var(--error);
+  background: transparent;
+  border: 1px solid var(--error);
+}
+
+.audit-path,
+.audit-detail {
+  overflow-wrap: anywhere;
+}
+
+.audit-detail {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.audit-pager {
+  margin-top: 10px;
+}
+
+/* ── Group cards ── */
+.admin-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.admin-card + .admin-card {
+  margin-top: 8px;
+}
+
+.admin-card:hover {
+  background: var(--secondary-bg);
+}
+
+.admin-card-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.admin-card-icon {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--secondary-bg);
+  border: 1px solid var(--line);
+}
+
+.admin-card-title {
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-card-sub {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.admin-tag {
+  color: var(--accent);
+  font-weight: 900;
+  text-transform: uppercase;
+  font-size: 10px;
+  border: 1px solid var(--accent);
+  padding: 1px 6px;
+  letter-spacing: 0.05em;
+}
+
+.member-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+/* ── Users panel ── */
+.user-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--secondary-bg);
+  border: 1px solid var(--line);
+  font-weight: 900;
+  text-transform: uppercase;
+  font-size: 12px;
+}
+
+.user-email {
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 6px;
+}
+
+.user-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.group-badge {
+  background: var(--secondary-bg);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  letter-spacing: 0.03em;
+}
+
+.user-role {
+  justify-self: start;
+  white-space: nowrap;
+}
+
+/* Users table has a different column layout: User | Groups | Role */
+#user-table .admin-th,
+#user-table .admin-tr {
+  grid-template-columns: 1.4fr 1fr 0.6fr;
+}
+
+/* ── Group-manage modal ── */
+.modal-user-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 13px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.modal-user-row:last-child {
+  border-bottom: none;
+}
+
+.modal-user-row.is-member .member-tag {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 11px;
+  text-transform: uppercase;
+  margin-left: 6px;
+}
+
+.member-summary {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.member-list-wrap {
+  max-height: 300px;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+
+/* ── Toasts ── */
+.toast-container {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  background: var(--text);
+  color: var(--bg);
+  border: 1px solid var(--line);
+  padding: 10px 16px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  max-width: 320px;
+  animation: oneshare-toast-in 0.18s ease;
+  pointer-events: auto;
+}
+
+.toast.success {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.toast.error {
+  background: var(--error);
+  color: #ffffff;
+  border-color: var(--error);
+}
+
+.toast.toast-out {
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 0.3s, transform 0.3s;
+}
+
+@keyframes oneshare-toast-in {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Confirm dialog body ── */
+.confirm-msg {
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+/* Admin panel on narrow screens: collapse the table to two columns */
+@media (max-width: 640px) {
+  .admin-th,
+  .admin-tr {
+    grid-template-columns: 1fr auto;
+  }
+  .admin-th span:nth-child(2),
+  .admin-th span:nth-child(3),
+  .admin-tr .acl-target,
+  .admin-tr .acl-perm {
+    display: none;
+  }
+  /* Audit rows keep user/action/path and drop time + detail. */
+  .audit-th,
+  .admin-tr.audit-tr {
+    grid-template-columns: auto 1fr;
+  }
+  /* Undo the generic header hiding above for the columns audit keeps. */
+  .audit-th span:nth-child(2),
+  .audit-th span:nth-child(3) {
+    display: block;
+  }
+  .audit-th span:nth-child(1),
+  .admin-tr.audit-tr .audit-ts,
+  .admin-tr.audit-tr .audit-detail {
+    display: none;
+  }
+  #user-table .admin-th,
+  #user-table .admin-tr {
+    grid-template-columns: 1fr auto;
+  }
+  .admin-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .admin-actions {
+    justify-content: flex-start;
+  }
+  .admin-search {
+    max-width: none;
+  }
+}
+
+/* ── Responsive ── */
+@media (max-width: 640px) {
+  .file-row {
+    grid-template-columns: 30px 40px minmax(0, 1fr) 42px;
+  }
+
+  .file-row.header {
+    grid-template-columns: 30px 40px minmax(0, 1fr) 42px;
+  }
+
+  .file-size,
+  .file-mtime,
+  .file-header-cell.file-size,
+  .file-header-cell.file-mtime {
+    display: none;
+  }
+
+  .file-name {
+    padding-right: 6px;
+  }
+
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  #header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
+/* ── Transfers panel (upload/download progress + resume) ── */
+.transfers-panel {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  width: min(360px, calc(100vw - 40px));
+  max-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  z-index: 150;
+}
+
+.transfers-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--secondary-bg);
+  font-size: 12px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.transfers-list {
+  overflow-y: auto;
+  padding: 8px 14px 12px;
+}
+
+.tuning-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.tuning-phase {
+  font-weight: 900;
+  color: var(--accent);
+  letter-spacing: 0.5px;
+}
+
+.tuning-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.tuning-chip i {
+  font-style: normal;
+  color: var(--text);
+}
+
+.transfer-row {
+  padding: 8px 0;
+}
+
+.transfer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.transfer-name {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.transfer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.transfer-pct {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.transfer-sub {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.transfer-sub .err {
+  color: var(--error);
+  text-transform: none;
+}
+
+.transfer-row .progress-bar {
+  height: 6px;
+}
