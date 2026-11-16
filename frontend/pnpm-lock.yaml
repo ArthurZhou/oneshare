@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       libfw-client:
-        specifier: 0.4.5
-        version: 0.4.5
+        specifier: 0.4.8
+        version: 0.4.8
     devDependencies:
       esbuild:
         specifier: ^0.28.0
@@ -397,8 +397,8 @@ packages:
     engines: {node: ^14.13.1 || >=16.0.0}
     hasBin: true
 
-  libfw-client@0.4.5:
-    resolution: {integrity: sha512-jXDpY+qSPJulL7Yt09MpM2TD4ELaiaip/3NezwnZb1FUA6/FRFadNh4gBXAZ+jqNUm/tH4hZ76LY+gMbY3DGMw==}
+  libfw-client@0.4.8:
+    resolution: {integrity: sha512-kuODTe4qk77wNZ7ffQArcAoT/70ZPO5Siji33ZlVyyuZRPa1xa9obM738DRoggQudvR/EK3STTI+HyhaKhaCzQ==}
 
   lower-case@2.0.2:
     resolution: {integrity: sha512-7fm3l3NAF9WfN6W3JOmf5drwpVqX78JtoGJ3A6W0a6ZnldM41w2fV5D490psKFTpMds8TJse/eHLFFsNHHjHgg==}
@@ -752,7 +752,7 @@ snapshots:
       relateurl: 0.2.7
       terser: 5.51.2
 
-  libfw-client@0.4.5: {}
+  libfw-client@0.4.8: {}
 
   lower-case@2.0.2:
     dependencies:

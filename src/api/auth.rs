@@ -22,6 +22,18 @@ const LOGIN_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// rate limit): start refusing logins when the shared map gets this large.
 const MAX_OIDC_STATES: usize = 50_000;
 
+/// Why [`compute_redirect_uri`] refused to build a redirect_uri.
+pub enum RedirectUriError {
+    /// The request carried no usable `Host` header (malformed HTTP or a
+    /// misconfigured reverse proxy).
+    MissingHost,
+    /// The derived host is not in `[server] trusted_hosts`. Building a
+    /// redirect_uri from an attacker-chosen Host header would let a crafted
+    /// login state point the OIDC provider at the attacker's own callback
+    /// (see the `trusted_hosts` docs in config.rs).
+    UntrustedHost(String),
+}
+
 /// Derive the OIDC `redirect_uri` from the request the user actually made,
 /// because the host (and forwarded scheme/path) they use to reach the app may
 /// differ from any single static value (e.g. multiple domains or a LAN IP
@@ -29,9 +41,10 @@ const MAX_OIDC_STATES: usize = 50_000;
 ///
 /// The callback endpoint lives at `{base_url}/auth/callback`; we rebuild that
 /// URL using the request's scheme + host so the provider bounces the browser
-/// back to the exact origin it came from. Returns `None` when no usable host
-/// header is present (an HTTP request without a Host is malformed anyway).
-fn compute_redirect_uri(headers: &HeaderMap, config: &Config) -> Option<String> {
+/// back to the exact origin it came from. The host MUST pass the
+/// `[server] trusted_hosts` allowlist (when configured) — anything else
+/// returns [`RedirectUriError::UntrustedHost`].
+fn compute_redirect_uri(headers: &HeaderMap, config: &Config) -> Result<String, RedirectUriError> {
     // Scheme: trust `X-Forwarded-Proto` (set by a reverse proxy) so HTTPS is
     // honored even though the app itself terminates TLS behind the proxy.
     // Fall back to the session-cookie Secure flag as a proxy for HTTPS.
@@ -52,7 +65,18 @@ fn compute_redirect_uri(headers: &HeaderMap, config: &Config) -> Option<String> 
         .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()))
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    host.map(|host| format!("{}://{}{}/auth/callback", scheme, host, config.base_url()))
+    let host = match host {
+        Some(h) if config.is_trusted_host(h) => h,
+        Some(h) => {
+            tracing::warn!(
+                "OIDC login: rejecting untrusted Host header {:?} (not in [server] trusted_hosts)",
+                h
+            );
+            return Err(RedirectUriError::UntrustedHost(h.to_string()));
+        }
+        None => return Err(RedirectUriError::MissingHost),
+    };
+    Ok(format!("{}://{}{}/auth/callback", scheme, host, config.base_url()))
 }
 
 #[derive(Deserialize, Debug)]
@@ -119,10 +143,11 @@ pub async fn login(
 ) -> Response {
     // Derive the redirect_uri from the request URL (host + base path + the
     // callback suffix) rather than trusting any static config, so the user is
-    // bounced back to the exact origin they used to start the login.
+    // bounced back to the exact origin they used to start the login. The host
+    // must be in `[server] trusted_hosts` when the allowlist is configured.
     let redirect_uri = match compute_redirect_uri(&headers, &state.config) {
-        Some(u) => u,
-        None => {
+        Ok(u) => u,
+        Err(RedirectUriError::MissingHost) => {
             tracing::error!("OIDC login: request carried no usable Host header; cannot build redirect_uri");
             return error_page(
                 StatusCode::BAD_REQUEST,
@@ -131,6 +156,20 @@ pub async fn login(
                 "The request did not carry a Host header, so the OIDC redirect \
                  URL could not be determined. This is usually caused by a \
                  misconfigured reverse proxy. Please try logging in again.",
+            );
+        }
+        Err(RedirectUriError::UntrustedHost(host)) => {
+            return error_page(
+                StatusCode::BAD_REQUEST,
+                &state.config.base_url(),
+                "Untrusted Host",
+                &format!(
+                    "This instance only accepts logins through the hosts listed \
+                     in its [server] trusted_hosts configuration, and {:?} is not \
+                     one of them. Open the application through an allowed address \
+                     or ask the administrator to add this host.",
+                    host
+                ),
             );
         }
     };

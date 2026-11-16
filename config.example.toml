@@ -19,6 +19,14 @@ hmac_secret = "REPLACE_WITH_A_STRONG_RANDOM_SECRET_AT_LEAST_16_BYTES"
 base_url = ""
 # Mark the session cookie Secure (HTTPS-only). Enable only when serving over TLS.
 session_cookie_secure = false
+# Optional allowlist of host names the OIDC redirect_uri may be derived from.
+# The callback URL is built per-login from the request's Host header; without
+# an allowlist a forged Host header can point that URL at an attacker's domain
+# (effective only if your OIDC provider does not enforce its own redirect-uri
+# allowlist, but the server-side check removes the dependency on that).
+# Entries are case-insensitive and ignore the port. Empty (default) accepts
+# every host and logs a startup warning.
+# trusted_hosts = ["files.example.com"]
 # Optional CORS allowlist. Empty means same-origin only.
 allowed_origins = []
 # When set, deleted files/folders are moved here instead of being permanently
@@ -29,6 +37,11 @@ audit_retention_days = 365
 # Optional admin username. When set, this user is treated as admin based on
 # the config on every request. Leave unset to keep the legacy first-login-admin
 # behavior.
+# NOTE: the value matches the OIDC display name (name/preferred_username) OR
+# the immutable OIDC subject (sub). Matching by display name is only safe
+# while your OIDC provider forbids users from editing that claim — otherwise
+# any user could rename themselves into admin. Configure the OIDC subject if
+# user-controlled names are possible.
 # admin_user = "your-username"
 
 [oidc]

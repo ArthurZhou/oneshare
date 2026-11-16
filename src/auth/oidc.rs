@@ -388,10 +388,12 @@ impl OidcClient {
             .map_err(|e| format!("Failed to read token response: {}", e))?;
 
         if !token_status.is_success() {
-            return Err(format!(
-                "Token endpoint returned HTTP {}: {}",
-                token_status, token_body
-            ));
+            // Never include the response body: even an error response from a
+            // broken/misbehaving provider is untrusted, and a 200-family body
+            // from a parse failure carries the freshly-minted access_token and
+            // id_token — logging it would leak live credentials into the log.
+            tracing::error!("Token endpoint returned HTTP {}", token_status);
+            return Err(format!("Token endpoint returned HTTP {}", token_status));
         }
 
         #[derive(Deserialize)]
@@ -402,12 +404,15 @@ impl OidcClient {
 
         let token_data: TokenResponse =
             serde_json::from_str(&token_body).map_err(|e| {
+                // Body length only — the body of a failed parse carries the
+                // access_token / id_token and must never reach the log.
                 tracing::error!(
-                    "Failed to parse token response JSON: {}. Body: {}",
+                    "Failed to parse token response JSON: {} (body {} bytes, HTTP {})",
                     e,
-                    token_body,
+                    token_body.len(),
+                    token_status,
                 );
-                format!("Failed to parse token response: {}. Body: {}", e, token_body)
+                format!("Failed to parse token response ({} bytes)", token_body.len())
             })?;
 
         // Step 1.5: verify the ID token. This is the linchpin of the whole
@@ -460,10 +465,10 @@ impl OidcClient {
             .map_err(|e| format!("Failed to read userinfo response: {}", e))?;
 
         if !user_status.is_success() {
-            return Err(format!(
-                "Userinfo endpoint returned HTTP {}: {}",
-                user_status, user_body
-            ));
+            // Body redacted: userinfo responses carry the user's PII (name,
+            // email) and are not for the log.
+            tracing::error!("Userinfo endpoint returned HTTP {}", user_status);
+            return Err(format!("Userinfo endpoint returned HTTP {}", user_status));
         }
 
         #[derive(Deserialize)]
@@ -477,15 +482,14 @@ impl OidcClient {
 
         let user_data: UserInfoResponse =
             serde_json::from_str(&user_body).map_err(|e| {
+                // Length only: the body holds the end user's PII, not for logs.
                 tracing::error!(
-                    "Failed to parse userinfo response JSON: {}. Body: {}",
+                    "Failed to parse userinfo response JSON: {} (body {} bytes, HTTP {})",
                     e,
-                    user_body,
+                    user_body.len(),
+                    user_status,
                 );
-                format!(
-                    "Failed to parse userinfo response: {}. Body: {}",
-                    e, user_body
-                )
+                format!("Failed to parse userinfo response ({} bytes)", user_body.len())
             })?;
 
         // The userinfo `sub` must identify the same end-user as the verified

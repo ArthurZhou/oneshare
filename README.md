@@ -84,6 +84,7 @@ All settings live in `config.toml`. `config.example.toml` is a fully commented t
 | `base_url` | `""` | URL prefix behind a reverse proxy, e.g. `/oneshare`; empty = domain root |
 | `session_cookie_secure` | `false` | Mark the session cookie `Secure` (set `true` when serving over HTTPS) |
 | `allowed_origins` | `[]` | CORS allowlist; empty = same-origin only (recommended) |
+| `trusted_hosts` | `[]` | Host allowlist for the OIDC `redirect_uri`; empty = any Host accepted (startup warning). Blocks Host-header poisoning of the login redirect |
 | `trash_dir` | `""` | When set, deleted files/folders are **moved** here (relative path preserved) instead of permanently deleted; empty = permanent delete |
 
 ### `[oidc]`

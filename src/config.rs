@@ -423,6 +423,25 @@ pub struct ServerConfig {
     /// startup and then hourly. `0` keeps entries forever. Default 365.
     #[serde(default = "default_audit_retention_days")]
     pub audit_retention_days: u32,
+    /// Allowlist of hosts the OIDC `redirect_uri` may be derived from.
+    ///
+    /// The callback URL is built per-login from the request's
+    /// `X-Forwarded-Host` / `Host` header. Without an allowlist, an attacker
+    /// who can reach the server directly can send a forged `Host:` header
+    /// (`curl -H 'Host: evil.com' .../auth/login`), making the server mint a
+    /// pending login state whose redirect_uri points at the attacker's
+    /// domain. If the OIDC provider does not strictly enforce its own
+    /// redirect-uri allowlist, that state can be completed into a session
+    /// authenticated as whoever follows the crafted authorize URL.
+    ///
+    /// Entries are compared case-insensitively against the host WITHOUT its
+    /// port (an entry may carry a port; it is ignored). Empty (default)
+    /// keeps the legacy behavior — any host is accepted — and the server
+    /// warns at startup. Set it to every host name users actually reach the
+    /// instance through (e.g. `["files.example.com"]`), including the domain
+    /// behind a reverse proxy.
+    #[serde(default)]
+    pub trusted_hosts: Vec<String>,
     /// Username of the instance administrator. When set, this user — matched
     /// against the OIDC `name`/`preferred_username` claim (the display name
     /// shown in the UI) or the OIDC `sub` — is the admin. Admin status is
@@ -430,6 +449,13 @@ pub struct ServerConfig {
     /// database, so granting or revoking admin is a config edit (takes effect
     /// on the user's next request, no re-login needed). Leave unset to keep
     /// the legacy "first user to log in becomes admin" behavior.
+    ///
+    /// SECURITY NOTE: the display-name match trusts the OIDC provider — the
+    /// provider must NOT allow users to edit the claim value that matches
+    /// `admin_user`, or any user could rename themselves into admin. When
+    /// users can edit their own name, configure `admin_user` with the
+    /// immutable OIDC `sub` instead. The server warns about this assumption
+    /// at startup.
     #[serde(default)]
     pub admin_user: Option<String>,
 }
@@ -524,5 +550,87 @@ impl Config {
         } else {
             base
         }
+    }
+
+    /// Whether `host` (from `Host` / `X-Forwarded-Host`) may be used to build
+    /// the OIDC `redirect_uri`. An empty allowlist accepts every host (legacy
+    /// behavior; the caller is expected to warn at startup).
+    ///
+    /// Comparison is case-insensitive on the host WITHOUT its port, so
+    /// `files.example.com:8443` matches an allowlist entry `files.example.com`
+    /// (and vice versa). Bracketed IPv6 literals keep their brackets.
+    pub fn is_trusted_host(&self, host: &str) -> bool {
+        if self.server.trusted_hosts.is_empty() {
+            return true;
+        }
+        let h = strip_port(host);
+        self.server
+            .trusted_hosts
+            .iter()
+            .any(|e| strip_port(e.trim()).eq_ignore_ascii_case(h))
+    }
+}
+
+/// Strip the port from a `Host`-style value (`example.com:8443`,
+/// `[::1]:8080` → the address part). IPv6 literals keep their brackets.
+fn strip_port(host: &str) -> &str {
+    let host = host.trim();
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.find(']') {
+            Some(end) => &host[..end + 2], // include the closing bracket
+            None => host,
+        };
+    }
+    host.split(':').next().unwrap_or(host)
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn strip_port_keeps_ipv6_literals() {
+        assert_eq!(strip_port("example.com:8443"), "example.com");
+        assert_eq!(strip_port("example.com"), "example.com");
+        assert_eq!(strip_port("[::1]:8080"), "[::1]");
+        assert_eq!(strip_port("[::1]"), "[::1]");
+    }
+
+    #[test]
+    fn trusted_host_matches_case_and_port_insensitively() {
+        let mut cfg = Config {
+            server: ServerConfig {
+                listen_addr: "127.0.0.1".to_string(),
+                listen_port: 8080,
+                root_dir: "./data".into(),
+                database_url: "test.db".to_string(),
+                hmac_secret: "test-secret-0123456789abcdef".to_string(),
+                base_url: String::new(),
+                session_cookie_secure: false,
+                allowed_origins: Vec::new(),
+                trash_dir: String::new(),
+                audit_retention_days: 365,
+                admin_user: None,
+                trusted_hosts: vec!["Files.Example.com".to_string()],
+            },
+            oidc: OidcConfig {
+                issuer_url: String::new(),
+                client_id: String::new(),
+                client_secret: String::new(),
+                authorization_endpoint: None,
+                token_endpoint: None,
+                userinfo_endpoint: None,
+                jwks_uri: None,
+            },
+            libfw: LibfwConfig::default(),
+        };
+        assert!(cfg.is_trusted_host("files.example.com"));
+        assert!(cfg.is_trusted_host("FILES.example.com:8443"));
+        assert!(!cfg.is_trusted_host("evil.com"));
+        assert!(!cfg.is_trusted_host("files.example.com.evil.com"));
+
+        // Empty allowlist = legacy behavior: everything is trusted.
+        cfg.server.trusted_hosts.clear();
+        assert!(cfg.is_trusted_host("anything.example.org"));
     }
 }

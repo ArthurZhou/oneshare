@@ -730,6 +730,32 @@ async fn main() {
         );
     }
 
+    // Security assumptions the operator must uphold elsewhere; say them loudly
+    // once at startup instead of leaving them buried in the docs.
+    if let Some(admin) = &config.server.admin_user {
+        // admin_user matches BOTH the immutable OIDC subject and the display
+        // name (which the provider echoes on every login). The display-name
+        // match is only safe while the OIDC provider forbids users from
+        // editing that claim — otherwise renaming is self-service admin.
+        tracing::warn!(
+            "[server] admin_user = {:?} also matches the OIDC display name on every login. \
+             The OIDC provider must NOT allow users to edit the matching claim value, or \
+             any user could rename themselves into admin. If user-controlled names are \
+             possible, configure the immutable OIDC subject (sub) instead.",
+            admin
+        );
+    }
+    if config.server.trusted_hosts.is_empty() {
+        // Without an allowlist, a forged Host header can steer the OIDC
+        // redirect_uri at an attacker-chosen origin (mitigated only if the
+        // provider strictly enforces its own redirect-uri allowlist).
+        tracing::warn!(
+            "[server] trusted_hosts is empty: any Host header is accepted when deriving \
+             the OIDC redirect_uri. Set trusted_hosts to the host name(s) users actually \
+             reach this instance through to block Host-header poisoning of the login."
+        );
+    }
+
     std::fs::create_dir_all(config.root_dir()).expect("Failed to create root dir");
 
     let db = Arc::new(Database::new(
