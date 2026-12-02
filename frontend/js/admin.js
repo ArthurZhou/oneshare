@@ -105,6 +105,7 @@ async function loadAdminPanel(tab) {
 // ── ACL panel ──
 
 async function renderAclPanel() {
+  aclEditingId = null;
   aclData = await API.getAcl();
   const [users, groups] = await Promise.all([API.getUsers(), API.getGroups()]);
   setTabCount('acl', aclData.length);
@@ -217,6 +218,7 @@ function wireAclEvents() {
       // failure never leaves the path unprotected.
       await API.setAcl(path, userId, groupId, perm);
       if (editingId != null) await API.removeAcl(editingId);
+      aclEditingId = null;
       showToast(editingId != null ? '规则已更新' : '规则已添加', 'success');
       await loadAdminPanel('acl');
     } catch (err) {
@@ -310,7 +312,7 @@ function wireGroupEvents() {
       await API.createGroup(name, desc);
       showToast('群组已创建', 'success');
       await loadAdminPanel('groups');
-    } catch (err) { showToast('Error: ' + err.message, 'error'); }
+    } catch (err) { showToast('错误: ' + err.message, 'error'); }
   });
 
   document.querySelectorAll('[data-delete-group]').forEach((btn) => {
@@ -337,49 +339,79 @@ function wireGroupEvents() {
 
 async function showGroupManage(groupId, groupName) {
   const isReserved = groupName === 'default' || groupName === 'guest';
-  const [users, members] = await Promise.all([API.getUsers(), API.getGroupMembers(groupId)]);
+  let users, members;
+  try {
+    [users, members] = await Promise.all([API.getUsers(), API.getGroupMembers(groupId)]);
+  } catch (e) {
+    showToast('加载群组成员失败: ' + e.message, 'error');
+    return;
+  }
   const memberIds = new Set(members.map((m) => m.id));
 
-  const reservedNote = isReserved
-    ? `<div class="member-summary" style="color:var(--error)">${iconSvg('lock')} \"${escapeHtml(groupName)}\" 的成员身份是自动管理的，不能形改。</div>`
-    : `<div class="member-summary">此群组中有 ${members.length} 个(${users.length})个用户</div>`;
+  const buildBody = () => {
+    const reservedNote = isReserved
+      ? `<div class="member-summary" style="color:var(--error)">${iconSvg('lock')} "${escapeHtml(groupName)}" 的成员身份是自动管理的，不能修改。</div>`
+      : `<div class="member-summary">此群组中有 ${memberIds.size} / ${users.length} 个用户</div>`;
 
-  const rows = users.slice()
-    .sort((a, b) => (memberIds.has(b.id) - memberIds.has(a.id)) || a.display_name.localeCompare(b.display_name))
-    .map((u) => {
-      const isMember = memberIds.has(u.id);
-      return `<div class="modal-user-row${isMember ? ' is-member' : ''}">
-        <span>${iconSvg('user')} <strong>${escapeHtml(u.display_name)}</strong>
-          ${isMember ? `<span class="member-tag">${iconSvg('check')} 成员</span>` : ''}
-        </span>
-        <button class="btn btn-sm ${isMember ? 'btn-danger' : 'btn-primary'}" ${isReserved ? 'disabled' : ''} data-toggle-membership="${u.id}" data-member="${isMember}">
-          ${isMember ? '移除' : '+ 添加'}
-        </button>
-      </div>`;
-    }).join('');
+    const rows = users.slice()
+      .sort((a, b) => (memberIds.has(b.id) - memberIds.has(a.id)) || a.display_name.localeCompare(b.display_name))
+      .map((u) => {
+        const isMember = memberIds.has(u.id);
+        return `<div class="modal-user-row${isMember ? ' is-member' : ''}">
+          <span>${iconSvg('user')} <strong>${escapeHtml(u.display_name)}</strong>
+            ${isMember ? `<span class="member-tag">${iconSvg('check')} 成员</span>` : ''}
+          </span>
+          <button class="btn btn-sm ${isMember ? 'btn-danger' : 'btn-primary'}" ${isReserved ? 'disabled' : ''} data-toggle-membership="${u.id}" data-member="${isMember}">
+            ${isMember ? '移除' : '+ 添加'}
+          </button>
+        </div>`;
+      }).join('');
 
-  const html = `${reservedNote}
-    <input type="text" id="gm-search" class="admin-search" placeholder="搜索用户…" style="max-width:none;width:100%">
-    <div class="member-list-wrap">${rows || '<div class="admin-empty">暂无用户</div>'}</div>`;
+    return `${reservedNote}
+      <input type="text" id="gm-search" class="admin-search" placeholder="搜索用户…" style="max-width:none;width:100%">
+      <div class="member-list-wrap">${rows || '<div class="admin-empty">暂无用户</div>'}</div>`;
+  };
 
-  showModal('管理群组', html, () => hideModal());
+  const wireModalList = (prevQuery = '') => {
+    const searchInput = document.getElementById('gm-search');
+    wireSearch('gm-search', '.modal-user-row');
+    if (searchInput && prevQuery) {
+      searchInput.value = prevQuery;
+      searchInput.dispatchEvent(new Event('input'));
+    }
 
-  wireSearch('gm-search', '.modal-user-row');
-
-  document.querySelectorAll('[data-toggle-membership]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (isReserved) return;
-      const userId = parseInt(btn.dataset.toggleMembership, 10);
-      const isMember = btn.dataset.member === 'true';
-      try {
-        if (isMember) await API.removeUserFromGroup(userId, groupId);
-        else await API.addUserToGroup(userId, groupId);
-        showToast(isMember ? '已从群组中移除' : '已添加到群组', 'success');
-        hideModal();
-        await showGroupManage(groupId, groupName);
-      } catch (e) { showToast('错误: ' + e.message, 'error'); }
+    document.querySelectorAll('[data-toggle-membership]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (isReserved) return;
+        const userId = parseInt(btn.dataset.toggleMembership, 10);
+        const isMember = btn.dataset.member === 'true';
+        const q = document.getElementById('gm-search')?.value || '';
+        btn.disabled = true;
+        try {
+          if (isMember) {
+            await API.removeUserFromGroup(userId, groupId);
+            memberIds.delete(userId);
+          } else {
+            await API.addUserToGroup(userId, groupId);
+            memberIds.add(userId);
+          }
+          showToast(isMember ? '已从群组中移除' : '已添加到群组', 'success');
+          document.getElementById('modal-body').innerHTML = buildBody();
+          wireModalList(q);
+          // Refresh groups list behind the modal so member_count stays accurate.
+          if (document.querySelector('.admin-tab[data-tab="groups"]')?.classList.contains('active')) {
+            loadAdminPanel('groups');
+          }
+        } catch (e) {
+          btn.disabled = false;
+          showToast('错误: ' + e.message, 'error');
+        }
+      });
     });
-  });
+  };
+
+  showModal(`管理群组 · ${groupName}`, buildBody(), () => hideModal(), { okText: '完成' });
+  wireModalList();
 }
 
 // ── Users panel ──

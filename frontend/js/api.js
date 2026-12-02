@@ -41,10 +41,14 @@ const API = {
       // longer return 401 for them. A 401 here means a session is genuinely
       // invalid/expired — surface the error instead of bouncing the user.
       if (res.status === 401) {
-        throw new Error('Not signed in');
+        const err = new Error('Not signed in');
+        err.status = 401;
+        throw err;
       }
       if (res.status === 403) {
-        throw new Error('Permission denied');
+        const err = new Error('Permission denied');
+        err.status = 403;
+        throw err;
       }
       const txt = await res.text();
       const err = new Error(txt || `HTTP ${res.status}`);

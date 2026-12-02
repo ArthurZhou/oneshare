@@ -10,8 +10,8 @@
 <body>
 <header id="header">
   <div class="header-left">
-    <span class="brand"><i data-feather="hard-drive"></i> OneShare</span>
-    <nav id="path-nav" class="path-nav"></nav>
+    <a href="#/" id="brand-home" class="brand" title="返回主页"><i data-feather="hard-drive"></i><span>OneShare</span></a>
+    <nav id="path-nav" class="path-nav" aria-label="路径导航"></nav>
   </div>
   <div class="header-right">
     <div id="user-info" class="user-info">
@@ -23,49 +23,50 @@
 <main>
   <div id="toolbar" class="toolbar">
     <div class="toolbar-left">
-      <button id="btn-upload" class="btn btn-primary" title="上传文件"><i data-feather="upload"></i> 上传</button>
-      <button id="btn-upload-folder" class="btn" title="上传文件夹（保留结构）"><i data-feather="folder-plus"></i> 文件夹</button>
-      <button id="btn-mkdir" class="btn" title="新建文件夹"><i data-feather="folder"></i> 新建文件夹</button>
+      <button id="btn-upload" class="btn btn-primary" title="上传文件"><i data-feather="upload"></i><span>上传</span></button>
+      <button id="btn-upload-folder" class="btn" title="上传文件夹（保留结构）"><i data-feather="folder-plus"></i><span>文件夹</span></button>
+      <button id="btn-mkdir" class="btn" title="新建文件夹"><i data-feather="folder"></i><span>新建文件夹</span></button>
     </div>
     <div class="toolbar-right">
-      <button id="btn-refresh" class="btn" title="刷新"><i data-feather="refresh-cw"></i></button>
-      <button id="btn-my-shares" class="btn" title="我的分享" style="display:none"><i data-feather="share-2"></i> 分享</button>
-      <button id="btn-admin" class="btn btn-admin" title="管理员面板" style="display:none"><i data-feather="settings"></i> 管理员</button>
+      <span id="list-summary" class="list-summary" aria-live="polite"></span>
+      <button id="btn-refresh" class="btn" title="刷新 (F5)" aria-label="刷新"><i data-feather="refresh-cw"></i></button>
+      <button id="btn-my-shares" class="btn" title="我的分享" style="display:none"><i data-feather="share-2"></i><span>分享</span></button>
+      <button id="btn-admin" class="btn btn-admin" title="管理员面板" style="display:none"><i data-feather="settings"></i><span>管理员</span></button>
     </div>
   </div>
 
   <div id="file-list" class="file-list">
-    <div class="loading">加载中...</div>
+    <div class="loading"><i data-feather="refresh-cw" class="spin"></i><span>加载中...</span></div>
   </div>
 
   <div id="drag-overlay" class="drag-overlay" style="display:none">
-    <div class="drag-message">拖动文件到此处上传</div>
+    <div class="drag-message"><i data-feather="upload"></i><span>拖动文件到此处上传</span></div>
   </div>
 </main>
 
 <!-- Context Menu -->
-<div id="ctx-menu" class="ctx-menu" style="display:none">
-  <div class="ctx-item" data-action="download"><i data-feather="download"></i> 下载</div>
-  <div class="ctx-item" data-action="share"><i data-feather="share-2"></i> 分享</div>
-  <div class="ctx-item" data-action="rename"><i data-feather="edit-2"></i> 重命名</div>
-  <div class="ctx-item ctx-danger" data-action="delete"><i data-feather="trash-2"></i> 删除</div>
+<div id="ctx-menu" class="ctx-menu" role="menu" style="display:none">
+  <div class="ctx-item" role="menuitem" data-action="download"><i data-feather="download"></i><span>下载</span></div>
+  <div class="ctx-item" role="menuitem" data-action="share"><i data-feather="share-2"></i><span>分享</span></div>
+  <div class="ctx-item" role="menuitem" data-action="rename"><i data-feather="edit-2"></i><span>重命名</span></div>
+  <div class="ctx-item ctx-danger" role="menuitem" data-action="delete"><i data-feather="trash-2"></i><span>删除</span></div>
 </div>
 
 <!-- Multi-select action bar (shown while files/folders are selected) -->
 <div id="selection-bar" class="selection-bar" style="display:none">
   <span id="selection-count">已选择 0 项</span>
-  <button id="sel-download" class="btn btn-sm" title="下载选中项">下载</button>
-  <button id="sel-share" class="btn btn-sm" title="批量分享（生成一个包含全部选中项的链接）">分享</button>
-  <button id="sel-delete" class="btn btn-sm btn-danger" title="删除选中项">删除</button>
-  <button id="sel-clear" class="btn btn-sm" title="取消选择">取消</button>
+  <button id="sel-download" class="btn btn-sm" title="下载选中项"><i data-feather="download"></i><span>下载</span></button>
+  <button id="sel-share" class="btn btn-sm" title="批量分享（生成一个包含全部选中项的链接）"><i data-feather="share-2"></i><span>分享</span></button>
+  <button id="sel-delete" class="btn btn-sm btn-danger" title="删除选中项"><i data-feather="trash-2"></i><span>删除</span></button>
+  <button id="sel-clear" class="btn btn-sm" title="取消选择" aria-label="取消选择"><i data-feather="x"></i><span>取消</span></button>
 </div>
 
 <!-- Modal -->
 <div id="modal-overlay" class="modal-overlay" style="display:none">
-  <div id="modal" class="modal">
+  <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-header">
       <span id="modal-title">对话框</span>
-      <button class="modal-close" id="modal-close"><i data-feather="x"></i></button>
+      <button class="modal-close" id="modal-close" aria-label="关闭"><i data-feather="x"></i></button>
     </div>
     <div id="modal-body"></div>
     <div class="modal-footer">
@@ -78,8 +79,8 @@
 <!-- Transfers: upload/download progress with resume -->
 <div id="transfers-panel" class="transfers-panel" style="display:none">
   <div class="transfers-header">
-    <span><i data-feather="activity"></i> 传输</span>
-    <button id="transfers-clear" class="btn btn-sm" title="清除已完成的任务"><i data-feather="x"></i></button>
+    <span><i data-feather="activity"></i><span>传输</span></span>
+    <button id="transfers-clear" class="modal-close" title="清除已完成的任务" aria-label="清除已完成的任务"><i data-feather="x"></i></button>
   </div>
   <div id="tuning-bar" class="tuning-bar" style="display:none">
     <span id="tuning-phase" class="tuning-phase">—</span>
