@@ -40,6 +40,7 @@ use tower_http::cors::{Any, CorsLayer};
 /// URL the user actually used, not from config).
 pub struct OidcPending {
     pub nonce: String,
+    pub code_verifier: String,
     pub created: Instant,
     pub redirect_uri: String,
 }

@@ -83,6 +83,28 @@ window.addEventListener('hashchange', () => {
   routeFromHash();
 });
 
+window.addEventListener('pagehide', () => teardownMediaPreviews());
+
+// Explicitly stop and detach any active <video>/<audio> previews before
+// replacing the DOM: merely dropping an HTMLMediaElement via `innerHTML = ...`
+// leaves its HTTP Range stream alive in the browser until GC, which consumes
+// bandwidth and can exhaust the HTTP/1.1 per-origin connection pool (causing
+// subsequent `API.listFiles` requests on return to stall on "加载中...").
+function teardownMediaPreviews(root = document.getElementById('file-list')) {
+  if (!root) return;
+  root.querySelectorAll('video, audio').forEach(media => {
+    try { media.pause(); } catch (e) { /* noop */ }
+    media.removeAttribute('src');
+    media.querySelectorAll('source').forEach(s => s.removeAttribute('src'));
+    try { media.load(); } catch (e) { /* noop */ }
+  });
+}
+
+function setFileListHtml(el, html) {
+  teardownMediaPreviews(el);
+  el.innerHTML = html;
+}
+
 async function loadFiles(path) {
   const seq = ++navSeq;
   currentPath = path || '';
@@ -96,7 +118,7 @@ async function loadFiles(path) {
   lastCheckIndex = -1;
   updateSelectionBar();
   const el = document.getElementById('file-list');
-  el.innerHTML = `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`;
+  setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
   const summaryEl = document.getElementById('list-summary');
   if (summaryEl) summaryEl.textContent = '';
   try {
@@ -122,13 +144,13 @@ async function loadFiles(path) {
       navigate('');
       return;
     }
-    el.innerHTML = `
+    setFileListHtml(el, `
       <div class="empty empty-error">
         <div class="empty-icon">${iconSvg('alert-circle')}</div>
         <div class="empty-title">加载失败</div>
         <div class="empty-sub">${escapeHtml(e.message)}</div>
         <button class="btn btn-sm" id="btn-retry-load">${iconSvg('refresh-cw')}<span>重试</span></button>
-      </div>`;
+      </div>`);
     document.getElementById('btn-retry-load')?.addEventListener('click', () => loadFiles(currentPath));
     // Don't keep stale state (e.g. after a 404 on an unknown hash) that could
     // wrongly enable upload/mkdir buttons.
@@ -234,19 +256,19 @@ function renderFiles(data) {
 
   if (entries.length === 0) {
     if (data.is_share_root) {
-      el.innerHTML = `
+      setFileListHtml(el, `
         <div class="empty">
           <div class="empty-icon">${iconSvg('lock')}</div>
           <div class="empty-title">没有共享文件夹</div>
           <div class="empty-sub">请要求管理员为您授予访问权限</div>
-        </div>`;
+        </div>`);
     } else {
-      el.innerHTML = `
+      setFileListHtml(el, `
         <div class="empty">
           <div class="empty-icon">${iconSvg('folder')}</div>
           <div class="empty-title">此文件夹为空</div>
           ${currentWritable && !SHARE ? '<div class="empty-sub">拖动文件到此处或点击上方按钮上传</div>' : ''}
-        </div>`;
+        </div>`);
     }
     return;
   }
@@ -279,7 +301,7 @@ function renderFiles(data) {
       </div>`;
   });
 
-  el.innerHTML = html;
+  setFileListHtml(el, html);
   updateSortIndicators();
 
   el.querySelectorAll('.file-header-cell[data-sort]').forEach(cell => {
@@ -1800,7 +1822,7 @@ async function openFileDetail(file, fromHash = false) {
   const summaryEl = document.getElementById('list-summary');
   if (summaryEl) summaryEl.textContent = '';
   const el = document.getElementById('file-list');
-  el.innerHTML = `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`;
+  setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
   updateFileNav(path);
   let detail;
   try {
@@ -1808,14 +1830,14 @@ async function openFileDetail(file, fromHash = false) {
     if (seq !== navSeq) return;
   } catch (e) {
     if (seq !== navSeq) return;
-    el.innerHTML = `
+    setFileListHtml(el, `
       <div class="file-view">
         <div class="file-view-head">
           <button class="btn btn-sm" id="fv-back">${iconSvg('corner-up-left')}<span>返回</span></button>
           <span class="file-view-title">${iconSvg('alert-circle')}<span>加载失败</span></span>
         </div>
         <div class="file-detail-empty">${iconSvg('alert-circle')}<span>${escapeHtml(e.message)}</span></div>
-      </div>`;
+      </div>`);
     const back = document.getElementById('fv-back');
     if (back) back.onclick = () => navigate(currentPath);
     return;
@@ -1891,14 +1913,14 @@ function renderFileDetail(detail) {
       ${editable ? `<button class="btn btn-primary" id="detail-edit">${iconSvg('pen-tool')} 在线编辑</button>` : ''}
     </div>`;
 
-  el.innerHTML = `
+  setFileListHtml(el, `
     <div class="file-view">
       <div class="file-view-head">
         <button class="btn btn-sm" id="fv-back">${iconSvg('corner-up-left')} 返回</button>
         <span class="file-view-title">${fileIcon(detail.name)} ${escapeHtml(detail.name)}</span>
       </div>
       <div class="file-detail">${meta}<div class="file-detail-preview">${previewHtmlFor(detail)}</div>${actions}</div>
-    </div>`;
+    </div>`);
 
   document.getElementById('fv-back').onclick = () => navigate(currentPath);
   document.getElementById('detail-download').onclick = () => downloadFile(detail.path, detail.name, detail.size);

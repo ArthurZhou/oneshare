@@ -303,19 +303,22 @@ impl OidcClient {
         Some(discovery)
     }
 
-    /// Build the authorization URL. Returns (url, csrf_state, nonce).
+    /// Build the authorization URL. Returns `(url, csrf_state, nonce, code_verifier)`.
     ///
     /// The `state` guards against login-CSRF; the `nonce` is echoed back by
     /// the provider and validated on the callback for replay/tamper
-    /// protection. Query parameters are percent-encoded so a redirect_uri or
-    /// client_id with special characters survives the round-trip.
+    /// protection; `code_verifier` binds the authorization code to this
+    /// client via PKCE (`S256`). Query parameters are percent-encoded so a
+    /// `redirect_uri` or `client_id` with special characters survives the
+    /// round-trip.
     ///
     /// `redirect_uri` is supplied by the caller (derived from the request URL
     /// the user actually used at login time) rather than taken from config, so
     /// the provider redirects back to the exact host/path the user is on.
-    pub fn authorize_url(&self, redirect_uri: &str) -> (String, String, String) {
+    pub fn authorize_url(&self, redirect_uri: &str) -> (String, String, String, String) {
         let csrf_state = uuid::Uuid::new_v4().to_string();
         let nonce = uuid::Uuid::new_v4().to_string();
+        let (code_verifier, code_challenge) = generate_pkce_pair();
 
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("client_id", &self.client_id)
@@ -324,6 +327,8 @@ impl OidcClient {
             .append_pair("state", &csrf_state)
             .append_pair("nonce", &nonce)
             .append_pair("scope", "openid profile email")
+            .append_pair("code_challenge", &code_challenge)
+            .append_pair("code_challenge_method", "S256")
             .finish();
 
         let url = format!("{}?{}", self.authorization_endpoint, query);
@@ -335,7 +340,7 @@ impl OidcClient {
             nonce,
         );
 
-        (url, csrf_state, nonce)
+        (url, csrf_state, nonce, code_verifier)
     }
 
     /// Exchange an authorization code for user info.
@@ -352,6 +357,7 @@ impl OidcClient {
         code: &str,
         expected_nonce: &str,
         redirect_uri: &str,
+        code_verifier: &str,
     ) -> Result<OidcUserInfo, String> {
         tracing::debug!(
             "Exchanging authorization code: {}...",
@@ -366,6 +372,9 @@ impl OidcClient {
             s.append_pair("client_id", &self.client_id);
             s.append_pair("client_secret", &self.client_secret);
             s.append_pair("redirect_uri", redirect_uri);
+            if !code_verifier.is_empty() {
+                s.append_pair("code_verifier", code_verifier);
+            }
             s.finish()
         };
 
@@ -480,9 +489,10 @@ impl OidcClient {
         struct UserInfoResponse {
             sub: Option<String>,
             name: Option<String>,
+            full_name: Option<String>,
             email: Option<String>,
             preferred_username: Option<String>,
-            role: Option<String>,
+            role: Option<serde_json::Value>,
         }
 
         let user_data: UserInfoResponse =
@@ -508,27 +518,14 @@ impl OidcClient {
             }
         }
 
-        let name = user_data
-            .name
-            .or(user_data.preferred_username)
-            .unwrap_or_else(|| id_sub.clone());
+        let name = resolve_display_name(
+            user_data.name,
+            user_data.full_name,
+            user_data.preferred_username,
+            &id_sub,
+        );
         let email = user_data.email.unwrap_or_default();
-        // Optional `role` claim (may be a plain string or, e.g., a JSON
-        // array). Multiple roles may be separated by a comma (`,` or the
-        // full-width `，`), with or without surrounding spaces — e.g.
-        // "ops,staff", "ops, staff" or "ops ，staff" all split into
-        // ["ops", "staff"]. Each role is trimmed and matched against
-        // groups sequentially.
-        let roles: Vec<String> = user_data
-            .role
-            .map(|r| {
-                r.split([',', '，'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let roles = parse_roles(user_data.role);
 
         tracing::debug!(
             "User info extracted: sub={}, name={}, email={}, roles={:?}",
@@ -727,4 +724,137 @@ pub struct OidcUserInfo {
     /// Optional `role` claim returned by the provider's userinfo endpoint.
     /// Multiple roles may be present, separated by commas.
     pub roles: Vec<String>,
+}
+
+/// Generate a PKCE (`S256`) `(code_verifier, code_challenge)` pair per RFC 7636.
+fn generate_pkce_pair() -> (String, String) {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 32];
+    let verifier = if rng.fill(&mut bytes).is_ok() {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    } else {
+        // Fallback: two UUIDv4s concatenated (72 chars, valid RFC 7636 verifier).
+        format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4())
+    };
+    let challenge = pkce_s256_challenge(&verifier);
+    (verifier, challenge)
+}
+
+fn pkce_s256_challenge(verifier: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
+}
+
+/// Pick the best non-empty display name from OIDC userinfo claims, falling
+/// back to `full_name` (used by `zline_sso`), `preferred_username`, and
+/// finally `sub`.
+fn resolve_display_name(
+    name: Option<String>,
+    full_name: Option<String>,
+    preferred_username: Option<String>,
+    sub: &str,
+) -> String {
+    [name, full_name, preferred_username]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| sub.to_string())
+}
+
+/// Parse the `role` claim (either a comma-separated string or a JSON array of
+/// strings) and expand `<dept>:staff` tags so department staff also match their
+/// `<dept>` group in OneShare.
+fn parse_roles(role: Option<serde_json::Value>) -> Vec<String> {
+    let raw_items: Vec<String> = match role {
+        Some(serde_json::Value::String(s)) => s
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(serde_json::Value::Array(arr)) => arr
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .flat_map(|s| {
+                s.split([',', '，'])
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    let mut push_unique = |item: String| {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    };
+
+    for item in raw_items {
+        let dept = item.strip_suffix(":staff").map(str::trim).filter(|d| !d.is_empty()).map(str::to_string);
+        push_unique(item);
+        if let Some(dept_name) = dept {
+            push_unique(dept_name);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_display_name_prefers_non_empty_name_then_full_name() {
+        assert_eq!(
+            resolve_display_name(
+                Some("".into()),
+                Some("张三".into()),
+                Some("320241141".into()),
+                "320241141"
+            ),
+            "张三"
+        );
+        assert_eq!(
+            resolve_display_name(
+                Some("Alice".into()),
+                Some("张三".into()),
+                Some("alice".into()),
+                "sub1"
+            ),
+            "Alice"
+        );
+        assert_eq!(
+            resolve_display_name(None, Some("  ".into()), None, "320241141"),
+            "320241141"
+        );
+    }
+
+    #[test]
+    fn parse_roles_expands_dept_staff_and_deduplicates() {
+        let roles = parse_roles(Some(serde_json::Value::String(
+            "user, new_media:staff，xue_xi, new_media".to_string(),
+        )));
+        assert_eq!(
+            roles,
+            vec!["user", "new_media:staff", "new_media", "xue_xi"]
+        );
+
+        let arr_roles = parse_roles(Some(serde_json::json!(["ops:staff", "staff"])));
+        assert_eq!(arr_roles, vec!["ops:staff", "ops", "staff"]);
+    }
+
+    #[test]
+    fn pkce_pair_is_valid_rfc7636_s256() {
+        let (verifier, challenge) = generate_pkce_pair();
+        assert!(verifier.len() >= 43 && verifier.len() <= 128);
+        assert_eq!(challenge, pkce_s256_challenge(&verifier));
+        assert!(!challenge.contains('='));
+    }
 }

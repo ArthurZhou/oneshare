@@ -222,7 +222,7 @@ pub async fn login(
         recent.push_back(now);
     }
 
-    let (url, csrf_state, nonce) = state.oidc_client.authorize_url(&redirect_uri);
+    let (url, csrf_state, nonce, code_verifier) = state.oidc_client.authorize_url(&redirect_uri);
 
     {
         let mut states = state.oidc_states.lock().unwrap();
@@ -248,6 +248,7 @@ pub async fn login(
             csrf_state,
             crate::OidcPending {
                 nonce,
+                code_verifier,
                 created: now,
                 redirect_uri,
             },
@@ -341,7 +342,12 @@ pub async fn callback(
     // so the nonce we issued at /auth/login is enforced there.
     let user_info = match state
         .oidc_client
-        .exchange_code(&query.code, &pending.nonce, &pending.redirect_uri)
+        .exchange_code(
+            &query.code,
+            &pending.nonce,
+            &pending.redirect_uri,
+            &pending.code_verifier,
+        )
         .await
     {
         Ok(info) => {
