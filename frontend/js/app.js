@@ -22,17 +22,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupMoveDragDrop();
   }
 
+  // Keep the sticky table header flush below the toolbar across viewport sizes.
+  const toolbarEl = document.getElementById('toolbar');
+  if (toolbarEl) {
+    const syncToolbarHeight = () => {
+      document.documentElement.style.setProperty('--toolbar-h', toolbarEl.offsetHeight + 'px');
+    };
+    syncToolbarHeight();
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(syncToolbarHeight).observe(toolbarEl);
+    } else {
+      window.addEventListener('resize', syncToolbarHeight);
+    }
+  }
+
   // Close context menu on click outside
   document.addEventListener('click', () => hideContextMenu());
 
-  // Clear finished transfer tasks
+  // Clear finished transfer tasks (keep active and cancelling tasks)
   document.getElementById('transfers-clear')?.addEventListener('click', () => {
-    transfers = transfers.filter(t => t.status === 'active');
+    transfers = transfers.filter(t => {
+      if (t.status === 'active' || t.status === 'cancelling') return true;
+      clearTimeout(t._cancelTimer);
+      return false;
+    });
     renderTransfers();
   });
 });
 
 function setupEventListeners() {
+  // Brand home link
+  document.getElementById('brand-home')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    navigate('');
+  });
+
   // Upload button
   document.getElementById('btn-upload')?.addEventListener('click', () => {
     document.getElementById('file-input').click();
@@ -61,7 +85,7 @@ function setupEventListeners() {
 
   // New folder button
   document.getElementById('btn-mkdir')?.addEventListener('click', () => {
-    if (!currentUser) { alert('请先登录'); return; }
+    if (!currentUser) { showToast('请先登录', 'error'); return; }
     showMkdirModal();
   });
 
@@ -103,7 +127,10 @@ function setupEventListeners() {
 
   // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    const modalOpen = document.getElementById('modal-overlay')?.style.display === 'flex';
+    const adminOpen = document.getElementById('admin-panel')?.style.display === 'flex';
+    if (modalOpen || adminOpen) return;
     switch (e.key) {
       case 'Delete':
         if (SHARE) break;
@@ -128,11 +155,22 @@ function setupEventListeners() {
     }
   });
 
-  // ESC to close modal
+  // ESC to close topmost overlay (modal -> context menu -> admin panel)
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key !== 'Escape') return;
+    const modalOverlay = document.getElementById('modal-overlay');
+    if (modalOverlay && modalOverlay.style.display !== 'none') {
       hideModal();
+      return;
+    }
+    const ctxMenu = document.getElementById('ctx-menu');
+    if (ctxMenu && ctxMenu.style.display !== 'none') {
       hideContextMenu();
+      return;
+    }
+    const adminPanel = document.getElementById('admin-panel');
+    if (adminPanel && adminPanel.style.display !== 'none') {
+      adminPanel.style.display = 'none';
     }
   });
 }

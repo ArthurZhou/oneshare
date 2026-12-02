@@ -150,7 +150,7 @@
     console.error('[oneshare] libfw-client SDK not loaded — file transfers will be unavailable');
   }
 
-  // The upstream libfw 0.4.x SDK already covers the functionality we used to
+  // The upstream libfw 0.5.x SDK already covers the functionality we used to
   // patch ourselves: directory-handle reuse, display-name mapping, and upload
   // path resolution are all exposed as public options. Keep only the app-level
   // integration here and let the SDK own the heavy lifting.
@@ -392,7 +392,7 @@
         try { await client.clearResumeStore('download'); } catch (e) { /* best-effort */ }
         this._activeOnEvent = onEvent;
         try {
-          return await client.downloadFile(token, path, name);
+          return await client.downloadFile(token, path, name ? { fileName: name } : undefined);
         } finally {
           this._activeOnEvent = null;
         }

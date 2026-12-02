@@ -2,4 +2,4 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - libfw-client@0.4.8
+  - libfw-client@0.4.8 || 0.5.0

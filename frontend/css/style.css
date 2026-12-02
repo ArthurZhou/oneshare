@@ -7,6 +7,7 @@
   --bg: #ffffff;
   --text: #1a1a1a;
   --line: #1a1a1a;
+  --subtle-line: rgba(0, 0, 0, 0.08);
   --secondary-bg: #f2f2f2;
   --secondary-text: #666666;
   --input-bg: #f2f2f2;
@@ -16,6 +17,7 @@
   --muted: #666666;
   --drop-highlight: #c9c9c9;
   --shadow: rgba(0, 0, 0, 0.18);
+  --toolbar-h: 56px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -23,6 +25,7 @@
     --bg: #121212;
     --text: #eeeeee;
     --line: #444444;
+    --subtle-line: rgba(255, 255, 255, 0.09);
     --secondary-bg: #1e1e1e;
     --secondary-text: #888888;
     --input-bg: #1e1e1e;
@@ -33,11 +36,6 @@
     --drop-highlight: #333333;
     --shadow: rgba(0, 0, 0, 0.5);
   }
-}
-
-@font-face {
-  font-family: sarasa;
-  src: url('/font.woff')
 }
 
 /* ── Reset & base ── */
@@ -51,15 +49,14 @@
 
 ::-webkit-scrollbar {
   width: 3px;
+  height: 3px;
   transition: ease .5s;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--text);
 }
 ::-webkit-scrollbar-track {
-  background: var(--line);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
+  background: var(--subtle-line);
 }
 
 html,
@@ -68,9 +65,10 @@ body {
 }
 
 body {
-  font-family: sarasa, system-ui;
+  font-family: 'Sarasa Mono SC', 'Sarasa Gothic SC', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, system-ui, monospace;
   background: var(--bg);
   color: var(--text);
+  line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -154,48 +152,69 @@ a:hover {
   margin-right: 3px;
 }
 
-/* ── Header (secondary-bg 色块, 去掉底部横线) ── */
+/* ── Header (secondary-bg 色块) ── */
 #header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 14px 20px;
+  padding: 12px 20px;
   background: var(--secondary-bg);
+  border-bottom: 1px solid var(--subtle-line);
 }
 
 .header-left {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 18px;
   min-width: 0;
 }
 
 .brand {
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 19px;
   font-weight: 900;
   text-transform: uppercase;
   letter-spacing: 0.5px;
   white-space: nowrap;
+  text-decoration: none;
+  color: var(--text);
+  transition: opacity 0.15s;
+}
+
+.brand:hover {
+  opacity: 0.78;
+}
+
+.brand .feather {
+  vertical-align: 0;
 }
 
 .path-nav {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   font-size: 13px;
   min-width: 0;
   flex-wrap: wrap;
 }
 
 .path-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
   color: var(--muted);
   text-decoration: none;
   font-weight: 700;
   text-transform: uppercase;
+  transition: background 0.12s, color 0.12s;
 }
 
 .path-nav a:hover {
   color: var(--text);
+  background: var(--bg);
 }
 
 /* Drag & drop move: a breadcrumb ancestor link being hovered as a drop
@@ -203,15 +222,18 @@ a:hover {
    so it stands out without hiding the text. */
 .path-nav a.drop-target {
   background: var(--drop-highlight);
+  color: var(--text);
   outline: 1px solid var(--line);
   outline-offset: 0;
 }
 
 .path-nav .sep {
   color: var(--muted);
+  opacity: 0.6;
 }
 
 .path-nav .cur {
+  padding: 2px 4px;
   color: var(--text);
   font-weight: 900;
   text-transform: uppercase;
@@ -232,8 +254,18 @@ a:hover {
   font-weight: 700;
 }
 
+.user-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 /* ── Buttons ── */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 8px 14px;
   background: var(--bg);
   color: var(--text);
@@ -241,24 +273,39 @@ a:hover {
   font-family: inherit;
   font-size: 13px;
   font-weight: 900;
+  line-height: 1.2;
   text-transform: uppercase;
   letter-spacing: 0.3px;
+  text-decoration: none;
   cursor: pointer;
   transition: opacity 0.15s, background 0.15s, color 0.15s;
 }
 
-.btn:hover {
+.btn .feather {
+  vertical-align: 0;
+}
+
+.btn:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-text);
 }
 
-.btn:active {
+.btn:active:not(:disabled) {
   opacity: 0.7;
+}
+
+.btn:focus-visible,
+.file-header-cell:focus-visible,
+.modal-close:focus-visible,
+.admin-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .btn:disabled {
   background: var(--input-bg);
   color: var(--muted);
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -267,7 +314,7 @@ a:hover {
   color: var(--accent-text);
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-text);
   opacity: 0.85;
@@ -279,19 +326,20 @@ a:hover {
   border-color: var(--error);
 }
 
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
   background: var(--error);
   color: #ffffff;
   opacity: 0.85;
 }
 
 .btn-sm {
-  padding: 4px 10px;
+  padding: 5px 10px;
   font-size: 11px;
+  gap: 4px;
 }
 
 .btn-icon {
-  padding: 4px 8px;
+  padding: 5px 8px;
   font-size: 13px;
 }
 
@@ -300,23 +348,36 @@ a:hover {
   color: var(--accent-text);
 }
 
-/* ── Toolbar (色块背景, 去横线) ── */
+/* ── Toolbar (色块背景) ── */
 .toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 20px;
+  padding: 10px 20px;
   position: sticky;
   top: 0;
   z-index: 10;
   background: var(--secondary-bg);
+  border-bottom: 1px solid var(--subtle-line);
 }
 
 .toolbar-left,
 .toolbar-right {
   display: flex;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.list-summary {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+  white-space: nowrap;
 }
 
 /* ── File list ── */
@@ -333,7 +394,8 @@ a:hover {
   grid-template-columns: 30px 40px minmax(0, 1fr) 90px 170px 42px;
   align-items: center;
   gap: 0;
-  padding: 12px 20px;
+  padding: 11px 20px;
+  border-bottom: 1px solid var(--subtle-line);
   cursor: default;
   transition: background 0.15s ease, transform 0.18s ease, opacity 0.18s ease, box-shadow 0.2s ease;
   /* Touch: prevent iOS long-press text-selection callout and text highlight
@@ -353,6 +415,7 @@ a:hover {
 
 .file-row.selected {
   background: var(--secondary-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .file-row.selected > .file-check {
@@ -361,7 +424,7 @@ a:hover {
 
 .file-row.header {
   position: sticky;
-  top: 60px;
+  top: var(--toolbar-h, 56px);
   z-index: 12;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
@@ -373,6 +436,10 @@ a:hover {
   letter-spacing: 0.5px;
   padding-top: 8px;
   padding-bottom: 8px;
+}
+
+.file-row.header:hover {
+  background: var(--bg);
 }
 
 .file-row.header .file-actions {
@@ -447,6 +514,7 @@ a:hover {
   text-align: right;
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   justify-self: end;
 }
@@ -455,6 +523,7 @@ a:hover {
   text-align: right;
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   justify-self: end;
 }
@@ -490,12 +559,50 @@ a:hover {
 
 .loading,
 .empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   text-align: center;
-  padding: 60px 20px;
+  padding: 72px 20px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
+}
+
+.loading {
+  flex-direction: row;
   text-transform: uppercase;
   letter-spacing: 1px;
+}
+
+.empty-icon {
+  opacity: 0.5;
+}
+
+.empty-icon .feather {
+  width: 28px;
+  height: 28px;
+}
+
+.empty-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+}
+
+.empty-sub {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 420px;
+}
+
+.empty-error .empty-icon,
+.empty-error .empty-title {
+  color: var(--error);
+  opacity: 1;
 }
 
 .file-actions {
@@ -503,8 +610,22 @@ a:hover {
   gap: 6px;
   width: 42px;
   justify-content: flex-end;
-  margin-left: 12px;
+  margin-left: 0;
   flex-shrink: 0;
+}
+
+.file-row .file-actions .btn-icon {
+  background: transparent;
+  color: var(--muted);
+}
+
+.file-row:hover .file-actions .btn-icon {
+  color: var(--text);
+}
+
+.file-row .file-actions .btn-icon:hover {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ── Multi-select（多选）── */
@@ -530,17 +651,22 @@ a:hover {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
+  max-width: calc(100vw - 24px);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 8px;
   padding: 8px 14px;
-  box-shadow: 0 4px 16px var(--shadow);
+  box-shadow: 0 12px 36px var(--shadow);
   z-index: 90;
 }
 
 .selection-bar span {
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 
@@ -566,7 +692,6 @@ a:hover {
   padding: 9px 10px;
   background: var(--input-bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
@@ -616,7 +741,11 @@ a:hover {
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  transition: background 0.12s;
+}
+
+.share-row:hover {
+  background: var(--secondary-bg);
 }
 
 .share-main {
@@ -670,11 +799,20 @@ a:hover {
 }
 
 .drag-message {
-  font-size: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  font-size: 18px;
   color: var(--text);
   font-weight: 900;
   text-transform: uppercase;
   letter-spacing: 2px;
+}
+
+.drag-message .feather {
+  width: 32px;
+  height: 32px;
 }
 
 /* ── Context menu ── */
@@ -702,6 +840,9 @@ a:hover {
 }
 
 .ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 10px 16px;
   cursor: pointer;
   font-size: 13px;
@@ -709,6 +850,12 @@ a:hover {
   text-transform: uppercase;
   /* Touch: no double-tap zoom delay / viewport-scaled taps on menu items. */
   touch-action: manipulation;
+  transition: background 0.1s, color 0.1s;
+}
+
+.ctx-item .feather {
+  margin-right: 0;
+  vertical-align: 0;
 }
 
 .ctx-item:hover {
@@ -718,6 +865,8 @@ a:hover {
 
 .ctx-danger {
   color: var(--error);
+  border-top: 1px solid var(--subtle-line);
+  margin-top: 4px;
 }
 
 .ctx-danger:hover {
@@ -741,9 +890,12 @@ a:hover {
 }
 
 .modal {
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   width: 100%;
   max-width: 460px;
+  max-height: 90vh;
   border: 1px solid var(--line);
   box-shadow: 0 18px 50px var(--shadow);
   animation: oneshare-pop-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
@@ -806,6 +958,7 @@ a:hover {
 
 #modal-body {
   padding: 20px;
+  overflow-y: auto;
 }
 
 #modal-body label {
@@ -837,7 +990,8 @@ a:hover {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding: 14px 20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--subtle-line);
 }
 
 /* ── File detail / inline preview / online editor ── */
@@ -855,6 +1009,9 @@ a:hover {
 }
 
 .file-view-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 700;
   overflow: hidden;
@@ -871,7 +1028,10 @@ a:hover {
 .file-detail-meta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 24px;
+  gap: 8px 24px;
+  padding: 12px 16px;
+  background: var(--secondary-bg);
+  border: 1px solid var(--subtle-line);
   font-size: 12px;
 }
 
@@ -959,11 +1119,26 @@ a:hover {
 .editor-actions {
   width: 100%;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
   gap: 10px;
-  padding: 10px;
+  padding: 10px 14px;
+  background: var(--secondary-bg);
   border-top: 1px solid var(--line);
   box-sizing: border-box;
+}
+
+.editor-status {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.editor-btns {
+  display: flex;
+  gap: 8px;
 }
 
 .file-detail-empty {
@@ -1320,6 +1495,7 @@ a:hover {
 .audit-ts {
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -1577,6 +1753,13 @@ a:hover {
   white-space: pre-line;
 }
 
+.confirm-warn {
+  color: var(--error);
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 8px;
+}
+
 /* Admin panel on narrow screens: collapse the table to two columns */
 @media (max-width: 640px) {
   .admin-th,
@@ -1624,6 +1807,7 @@ a:hover {
 @media (max-width: 640px) {
   .file-row {
     grid-template-columns: 30px 40px minmax(0, 1fr) 42px;
+    padding: 10px 12px;
   }
 
   .file-row.header {
@@ -1643,12 +1827,26 @@ a:hover {
 
   .toolbar {
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
+    padding: 10px 12px;
   }
 
   #header {
     flex-wrap: wrap;
     gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .file-view {
+    padding: 14px 12px;
+  }
+
+  .file-detail-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-panel {
+    inset: 8px;
   }
 }
 
@@ -1663,6 +1861,7 @@ a:hover {
   max-height: 50vh;
   display: flex;
   flex-direction: column;
+  box-shadow: 0 12px 36px var(--shadow);
   z-index: 150;
 }
 
@@ -1670,17 +1869,29 @@ a:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 14px;
-  background: var(--secondary-bg);
+  padding: 8px 14px;
+  background: var(--text);
+  color: var(--bg);
   font-size: 12px;
   font-weight: 900;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 1px;
+}
+
+.transfers-header > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.transfers-header .feather {
+  vertical-align: 0;
+  margin-right: 0;
 }
 
 .transfers-list {
   overflow-y: auto;
-  padding: 8px 14px 12px;
+  padding: 6px 14px 10px;
 }
 
 .tuning-bar {
@@ -1714,7 +1925,11 @@ a:hover {
 }
 
 .transfer-row {
-  padding: 8px 0;
+  padding: 9px 0;
+}
+
+.transfer-row + .transfer-row {
+  border-top: 1px solid var(--subtle-line);
 }
 
 .transfer-top {
@@ -1727,6 +1942,9 @@ a:hover {
 }
 
 .transfer-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1743,6 +1961,7 @@ a:hover {
 
 .transfer-pct {
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

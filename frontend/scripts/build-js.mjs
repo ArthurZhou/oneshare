@@ -45,22 +45,19 @@ if (files.length === 0) {
   throw new Error(`no .js files found under ${srcDir}`);
 }
 
-// Minify each classic script, then concatenate them into a single legacy
-// bundle so the production frontend can load everything with one request.
-// The vendor libfw-client remains a separate bundle (built below) and must
-// be loaded before this combined file in index.html.
-const pieces = [];
-        for (const f of files) {
-          const code = await readFile(join(srcDir, f), 'utf8');
-          const { code: min } = await transform(code, {
-            loader: 'js',
-            minify: true,
-            // Match the browsers Vite targets; keeps optional chaining etc. working.
-            target: 'es2018',
-          });
-          await writeFile(join(outDir, f), min);
-          console.log(`minified js/${f}: ${code.length} -> ${min.length} bytes`);
-        }
+// Minify each classic script in place into ../static/js/ so src/statics.rs can
+// embed the exact filenames and rewrite their `?v=` query strings in index.html.
+for (const f of files) {
+  const code = await readFile(join(srcDir, f), 'utf8');
+  const { code: min } = await transform(code, {
+    loader: 'js',
+    minify: true,
+    // Match the browsers Vite targets; keeps optional chaining etc. working.
+    target: 'es2018',
+  });
+  await writeFile(join(outDir, f), min);
+  console.log(`minified js/${f}: ${code.length} -> ${min.length} bytes`);
+}
 
 // Build the vendored libfw SDK (a `window.LibfwClient` classic-script/IIFE
 // bundle) directly from the installed npm package with esbuild, then copy the
