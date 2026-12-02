@@ -93,11 +93,11 @@ pub fn verify_token(hmac_key: &str, token: &str) -> Result<TokenPayload, String>
     let payload: TokenPayload = serde_json::from_slice(&payload_json)
         .map_err(|e| format!("JSON parse error: {}", e))?;
 
-    // Check expiry
+    // Check expiry (fail closed if system clock is before Unix epoch).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+        .map(|d| d.as_secs())
+        .unwrap_or(u64::MAX);
 
     if now >= payload.exp {
         return Err("Token expired".to_string());
@@ -170,14 +170,21 @@ impl CodecPathValidator {
 
 impl Validator for CodecPathValidator {
     fn validate(&self, claims: &TokenClaims, path: &str, action: Action) -> Result<(), AuthError> {
+        // Fail closed if system clock is before Unix epoch (matches libfw-core 0.5.0).
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(i64::MAX);
         if claims.is_expired(now) {
             return Err(AuthError::Expired);
         }
         if !claims.has_permission(action.required_permission()) {
+            return Err(AuthError::Forbidden {
+                path: path.to_string(),
+                action,
+            });
+        }
+        if has_unsafe_path_syntax(path) {
             return Err(AuthError::Forbidden {
                 path: path.to_string(),
                 action,
@@ -210,6 +217,25 @@ impl Validator for CodecPathValidator {
         }
         Ok(())
     }
+}
+
+/// Rejects NUL bytes, backslashes, `..` traversal segments, and Windows drive
+/// prefixes (e.g. `C:`) so authorization cannot be bypassed via path syntax
+/// (mirrors `libfw-core 0.5.0`'s `PathValidator`).
+fn has_unsafe_path_syntax(path: &str) -> bool {
+    if path.contains('\0') || path.contains('\\') {
+        return true;
+    }
+    for seg in path.split('/') {
+        if seg == ".." {
+            return true;
+        }
+        let bytes = seg.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return true;
+        }
+    }
+    false
 }
 
 /// Segment-boundary prefix matching, identical to libfw-core's

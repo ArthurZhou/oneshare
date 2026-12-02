@@ -440,7 +440,12 @@ impl OidcClient {
 
         // Step 2: GET userinfo with Bearer token
         let access_token = token_data.access_token.ok_or_else(|| {
-            let msg = format!("No access_token in token response: {}", token_body);
+            // Never log token_body: it contains the freshly minted id_token.
+            let msg = format!(
+                "No access_token in token response ({}, {} bytes)",
+                self.token_endpoint,
+                token_body.len()
+            );
             tracing::error!("{}", msg);
             msg
         })?;

@@ -343,9 +343,12 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let session_id = uuid::Uuid::new_v4().to_string();
         let expires = chrono::Utc::now() + chrono::Duration::hours(24);
+        // Format in SQLite's `YYYY-MM-DD HH:MM:SS` UTC form so string
+        // comparisons against `datetime('now')` match accurately.
+        let expires_str = expires.format("%Y-%m-%d %H:%M:%S").to_string();
         conn.execute(
             "INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)",
-            params![session_id, user_id, expires.to_rfc3339()],
+            params![session_id, user_id, expires_str],
         )?;
         Ok(session_id)
     }
@@ -355,7 +358,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT u.id, u.oidc_sub, u.display_name, u.email, u.is_admin
              FROM sessions s JOIN users u ON s.user_id = u.id
-             WHERE s.id = ? AND s.expires_at > datetime('now')",
+             WHERE s.id = ? AND datetime(s.expires_at) > datetime('now')",
         )?;
         let mut rows = stmt.query(params![session_id])?;
         if let Some(row) = rows.next()? {
@@ -384,7 +387,7 @@ impl Database {
     pub fn delete_expired_sessions(&self) -> Result<usize, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
-            "DELETE FROM sessions WHERE expires_at <= datetime('now')",
+            "DELETE FROM sessions WHERE datetime(expires_at) <= datetime('now')",
             [],
         )?;
         Ok(n)
@@ -429,10 +432,13 @@ impl Database {
     }
 
     pub fn delete_group(&self, group_id: i64) -> Result<(), rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM user_groups WHERE group_id = ?", params![group_id])?;
-        conn.execute("DELETE FROM acl_entries WHERE group_id = ?", params![group_id])?;
-        conn.execute("DELETE FROM groups_ WHERE id = ?", params![group_id])?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM user_groups WHERE group_id = ?", params![group_id])?;
+            conn.execute("DELETE FROM acl_entries WHERE group_id = ?", params![group_id])?;
+            conn.execute("DELETE FROM groups_ WHERE id = ?", params![group_id])?;
+        }
+        self.invalidate_acl_cache();
         Ok(())
     }
 
@@ -1148,5 +1154,49 @@ mod tests {
         let db = temp_db("migrate");
         let (total, _) = db.list_audit(10, 0, None, None).unwrap();
         assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn session_expiry_rejects_and_purges_expired_sessions() {
+        let db = temp_db("session-expiry");
+        let u = db.create_user("sub-1", "alice", "a@example.com").unwrap();
+        let active_sid = db.create_session(u.id).unwrap();
+        assert!(db.get_session_user(&active_sid).unwrap().is_some());
+
+        // Insert an expired session in SQLite format and one in legacy RFC3339
+        // format (same UTC day, 10 minutes ago) to verify both are rejected.
+        let expired_dt = chrono::Utc::now() - chrono::Duration::minutes(10);
+        let expired_sql = expired_dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        let expired_rfc = expired_dt.to_rfc3339();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)",
+                params!["expired-sql", u.id, expired_sql],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)",
+                params!["expired-rfc", u.id, expired_rfc],
+            )
+            .unwrap();
+        }
+
+        assert!(db.get_session_user("expired-sql").unwrap().is_none());
+        assert!(db.get_session_user("expired-rfc").unwrap().is_none());
+        assert_eq!(db.delete_expired_sessions().unwrap(), 2);
+        // Active session survives cleanup.
+        assert!(db.get_session_user(&active_sid).unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_group_invalidates_acl_cache() {
+        let db = temp_db("delete-group-cache");
+        let g = db.create_group("devs", "developers").unwrap();
+        db.set_acl("docs", None, Some(g.id), "write").unwrap();
+        assert_eq!(db.list_acl_entries_cached().unwrap().len(), 1);
+
+        db.delete_group(g.id).unwrap();
+        assert!(db.list_acl_entries_cached().unwrap().is_empty());
     }
 }

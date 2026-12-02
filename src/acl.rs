@@ -62,29 +62,48 @@ pub fn can_access(
         return true;
     }
 
-    let mut applicable: Vec<&AclEntryRow> = acl_entries
+    let mut applicable: Vec<(usize, &AclEntryRow)> = acl_entries
         .iter()
         .filter(|e| entry_applies(&e.path, path))
+        .map(|e| (normalize_path(&e.path).len(), e))
         .collect();
-    // Most specific (longest path) entry wins; tie-break by id for determinism.
-    applicable.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then(a.id.cmp(&b.id)));
+    // Most specific (longest normalized path) entry wins; tie-break by id for determinism.
+    applicable.sort_by(|(la, a), (lb, b)| lb.cmp(la).then(a.id.cmp(&b.id)));
 
     if applicable.is_empty() {
         // No ACL configured for this path: deny by default.
         return false;
     }
 
-    for entry in applicable {
-        let perm = Permission::from_str(&entry.permission).unwrap_or(Permission::Read);
+    // Evaluate specificity levels from most specific to least specific.
+    // Within a given normalized path length, all matching rules for this user
+    // are combined (if any matching rule covers `required`, allow; if at least
+    // one rule matched at this level but none covered `required`, deny rather
+    // than falling through to a broader ancestor rule).
+    let mut i = 0;
+    while i < applicable.len() {
+        let level_len = applicable[i].0;
+        let mut matched_at_level = false;
+        while i < applicable.len() && applicable[i].0 == level_len {
+            let entry = applicable[i].1;
+            i += 1;
 
-        let matches_user = entry.user_id == Some(user.id);
-        let matches_group = entry
-            .group_id
-            .map(|gid| user_groups.contains(&gid))
-            .unwrap_or(false);
+            let matches_user = entry.user_id == Some(user.id);
+            let matches_group = entry
+                .group_id
+                .map(|gid| user_groups.contains(&gid))
+                .unwrap_or(false);
 
-        if matches_user || matches_group {
-            return perm.covers(required);
+            if matches_user || matches_group {
+                matched_at_level = true;
+                let perm = Permission::from_str(&entry.permission).unwrap_or(Permission::Read);
+                if perm.covers(required) {
+                    return true;
+                }
+            }
+        }
+        if matched_at_level {
+            return false;
         }
     }
 
@@ -120,6 +139,7 @@ pub fn user_shares(
     let is_admin = user.is_admin == 1;
     let mut shares: Vec<Share> = Vec::new();
     let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen_real: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for e in acl_entries {
         if !is_admin {
@@ -137,6 +157,9 @@ pub fn user_shares(
         // A root-level ACL (`path == ""`) grants the whole tree; it is not a
         // named share — callers fall back to listing the real root instead.
         if real.is_empty() {
+            continue;
+        }
+        if !seen_real.insert(real.clone()) {
             continue;
         }
 
@@ -537,5 +560,35 @@ mod tests {
         assert_eq!(display_path_for(&user(2, true), &[], &entries, "nested/public2/a.txt").as_deref(), Some("nested/public2/a.txt"));
     }
 
+    #[test]
+    fn same_specificity_combines_permissions_and_normalizes_length() {
+        // Unnormalized slashes must not inflate specificity: "///docs///" has
+        // normalized len 4, so "docs/a" (len 6) must win.
+        let entries = vec![
+            acl(1, "///docs///", None, Some(10), "read"),
+            acl(2, "docs/a", None, Some(10), "write"),
+        ];
+        assert!(check(&user(1, false), &[10], &entries, "docs/a", Permission::Write));
 
+        // Multiple rules at the exact same normalized path: lower-id read must
+        // not shadow higher-id write for a user matching both.
+        let same_path = vec![
+            acl(1, "docs", None, Some(10), "read"),
+            acl(2, "/docs/", None, Some(20), "write"),
+        ];
+        assert!(check(&user(1, false), &[10, 20], &same_path, "docs/file.txt", Permission::Write));
+        assert!(!check(&user(1, false), &[10], &same_path, "docs/file.txt", Permission::Write));
+    }
+
+    #[test]
+    fn user_shares_deduplicates_same_real_path() {
+        let entries = vec![
+            acl(1, "docs", None, Some(10), "read"),
+            acl(2, "/docs/", None, Some(20), "write"),
+        ];
+        let shares = user_shares(&user(1, false), &[10, 20], &entries);
+        assert_eq!(shares.len(), 1);
+        assert_eq!(shares[0].virtual_name, "docs");
+        assert_eq!(shares[0].real_path, "docs");
+    }
 }

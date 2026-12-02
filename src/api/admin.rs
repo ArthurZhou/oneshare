@@ -241,15 +241,16 @@ pub async fn set_acl(
     if body.user_id.is_none() && body.group_id.is_none() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let normalized_path = crate::acl::sanitize_path(&body.path).ok_or(StatusCode::BAD_REQUEST)?;
     state
         .db
-        .set_acl(&body.path, body.user_id, body.group_id, &body.permission)
+        .set_acl(&normalized_path, body.user_id, body.group_id, &body.permission)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     audit::record(
         &state.db,
         &user,
         actions::ACL_SET,
-        &body.path,
+        &normalized_path,
         &format!(
             "permission={} target={}",
             body.permission,

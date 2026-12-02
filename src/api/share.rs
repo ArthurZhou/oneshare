@@ -67,13 +67,18 @@ fn share_url(token: &str) -> String {
 }
 
 /// Format a TTL (seconds) as a `YYYY-MM-DD HH:MM:SS` local-time expiry
-/// string. `ttl_secs == 0` → `None` (never expires).
-fn expiry_from_ttl(ttl_secs: u64) -> Option<String> {
+/// string. `ttl_secs == 0` → `Ok(None)` (never expires). Rejects values that
+/// overflow `i64` or chrono's timestamp range with `400 Bad Request`.
+fn expiry_from_ttl(ttl_secs: u64) -> Result<Option<String>, StatusCode> {
     if ttl_secs == 0 {
-        return None;
+        return Ok(None);
     }
-    let exp = chrono::Local::now() + chrono::Duration::seconds(ttl_secs as i64);
-    Some(exp.format("%Y-%m-%d %H:%M:%S").to_string())
+    let secs = i64::try_from(ttl_secs).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let delta = chrono::TimeDelta::try_seconds(secs).ok_or(StatusCode::BAD_REQUEST)?;
+    let exp = chrono::Local::now()
+        .checked_add_signed(delta)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(Some(exp.format("%Y-%m-%d %H:%M:%S").to_string()))
 }
 
 fn share_row_info(row: &ShareLinkRow, items: Vec<ShareItemInfo>) -> ShareLinkInfo {
@@ -123,11 +128,15 @@ pub async fn create_share(
 
     // Resolve and validate EVERY item before inserting anything, so a bad
     // path fails the whole request instead of creating a partial share.
+    let expires_at = expiry_from_ttl(body.ttl_secs)?;
     let mut prep: Vec<PrepItem> = Vec::with_capacity(body.items.len());
     for path in &body.items {
         let real =
             resolve_checked(&state, &ru, path, crate::acl::Permission::Read)
                 .await?;
+        if real.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         let root = state.config.root_dir().clone();
         ensure_no_symlink(&root, &real)?;
         let full = root.join(&real);
@@ -141,7 +150,6 @@ pub async fn create_share(
     }
 
     let token = uuid::Uuid::new_v4().simple().to_string();
-    let expires_at = expiry_from_ttl(body.ttl_secs);
     let is_collection = prep.len() > 1;
 
     if is_collection {
@@ -227,6 +235,12 @@ pub async fn list_shares(
     jar: CookieJar,
 ) -> Result<Json<Vec<ShareLinkInfo>>, StatusCode> {
     let ru = get_request_user(&jar, &state.db).await?;
+    if ru.user.id == GUEST_USER_ID {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if ru.user.oidc_sub.starts_with(crate::db::SHARE_SUB_PREFIX) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let rows = state
         .db
         .list_share_links(if ru.user.is_admin == 1 {
@@ -271,6 +285,12 @@ pub async fn revoke_share(
     Path(token): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let ru = get_request_user(&jar, &state.db).await?;
+    if ru.user.id == GUEST_USER_ID {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if ru.user.oidc_sub.starts_with(crate::db::SHARE_SUB_PREFIX) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let row = state
         .db
         .get_share_link(&token)
@@ -341,11 +361,26 @@ pub async fn share_index(
 pub async fn share_page(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, StatusCode> {
     state
         .db
         .get_share_link(&token)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(crate::statics::serve_index().await)
+    Ok(crate::statics::serve_index(method, headers).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_from_ttl_handles_zero_valid_and_overflow() {
+        assert_eq!(expiry_from_ttl(0).unwrap(), None);
+        assert!(expiry_from_ttl(3600).unwrap().is_some());
+        assert_eq!(expiry_from_ttl(u64::MAX), Err(StatusCode::BAD_REQUEST));
+        assert_eq!(expiry_from_ttl(i64::MAX as u64), Err(StatusCode::BAD_REQUEST));
+    }
 }

@@ -66,7 +66,10 @@ fn build_entry(
         return None;
     }
     let full = root.join(real_dir).join(name);
-    let metadata = std::fs::metadata(&full).ok()?;
+    let metadata = std::fs::symlink_metadata(&full).ok()?;
+    if metadata.file_type().is_symlink() {
+        return None;
+    }
     let is_dir = metadata.is_dir();
     let modified = metadata
         .modified()
@@ -202,6 +205,7 @@ pub async fn list(
             return Err(StatusCode::FORBIDDEN);
         }
 
+        ensure_no_symlink(&root, &real_path)?;
         let full_path = root.join(&real_path);
         if !full_path.exists() {
             return Err(StatusCode::NOT_FOUND);
@@ -550,11 +554,16 @@ fn move_to_trash(
 }
 
 /// Recursively copy a directory tree (used for cross-device trash moves).
+/// Symlinks are skipped so moving a directory to trash never copies targets
+/// outside `root_dir`.
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let from = entry.path();
         let to = dst.join(entry.file_name());
         if file_type.is_dir() {
@@ -574,6 +583,17 @@ pub async fn rename(
     let ru = get_request_user(&jar, &state.db).await?;
 
     let real = resolve_checked(&state, &ru, &body.path, Permission::Write).await?;
+    if real.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let acl_entries = ru.acl_entries(&state.db)?;
+    // Non-admin virtual-tree users must not rename a top-level share mount
+    // itself (its parent directory is outside their share).
+    if !sees_real_tree(&ru.user, &ru.groups, &acl_entries)
+        && !body.path.trim_matches('/').contains('/')
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let root = state.config.root_dir().clone();
     ensure_no_symlink(&root, &real)?;
     let old_full = root.join(&real);
@@ -601,7 +621,9 @@ pub async fn rename(
 
     // The new name lives in the same parent (already checked above), but the
     // target itself could be an existing symlink — refusing to rename over
-    // it keeps the rename from ever acting through a link.
+    // it keeps the rename from ever acting through a link. Also check write
+    // permission on the destination path so a user cannot rename into a
+    // narrower read-only ACL.
     if let Some(new_rel) = std::path::Path::new(&real).parent().and_then(|p| {
         if p.as_os_str().is_empty() {
             Some(std::path::PathBuf::from(&body.new_name))
@@ -609,7 +631,11 @@ pub async fn rename(
             Some(p.join(&body.new_name))
         }
     }) {
-        ensure_no_symlink(&root, &new_rel.to_string_lossy())?;
+        let new_rel_str = new_rel.to_string_lossy();
+        if !acl::can_access(&ru.user, &ru.groups, &acl_entries, &new_rel_str, &Permission::Write) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        ensure_no_symlink(&root, &new_rel_str)?;
     }
 
     // Refuse to silently overwrite an existing target (data-loss guard).
@@ -642,6 +668,9 @@ pub async fn mv(
 
     let src_real = resolve_checked(&state, &ru, &body.source, Permission::Write).await?;
     let dst_real = resolve_checked(&state, &ru, &body.destination, Permission::Write).await?;
+    if src_real.is_empty() || dst_real.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     let root = state.config.root_dir().clone();
     ensure_no_symlink(&root, &src_real)?;
@@ -918,6 +947,9 @@ pub async fn put_content(
     if meta.is_dir() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if meta.len() > MAX_TEXT_SIZE {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
 
     // Only ever (over)write files we know are text: a NUL byte or invalid
     // UTF-8 in the existing content means the editor is pointed at a binary
@@ -1036,7 +1068,7 @@ pub(crate) async fn serve_file_response(
     inline: bool,
     name: &str,
 ) -> Result<Response, StatusCode> {
-    use tokio::io::AsyncSeekExt;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     let meta = tokio::fs::metadata(full)
         .await
@@ -1085,7 +1117,8 @@ pub(crate) async fn serve_file_response(
         None => (StatusCode::OK, 0, size),
     };
 
-    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    let limited = file.take(length);
+    let stream = tokio_util::io::ReaderStream::with_capacity(limited, 64 * 1024);
 
     let mut builder = Response::builder()
         .status(status)
@@ -1653,6 +1686,32 @@ mod tests {
             &root.join("data").join("trash")
         ));
         assert!(!is_inside_trash(&trash, &root.join("data").join("docs")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn serve_file_response_bounded_range_returns_exact_byte_slice() {
+        let root = temp_root("range-take");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("sample.bin");
+        std::fs::write(&file, b"0123456789").unwrap();
+
+        let resp = serve_file_response(
+            &file,
+            "application/octet-stream",
+            Some("bytes=2-5"),
+            false,
+            "sample.bin",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers().get("content-length").unwrap(), "4");
+        assert_eq!(resp.headers().get("content-range").unwrap(), "bytes 2-5/10");
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"2345");
 
         let _ = std::fs::remove_dir_all(&root);
     }

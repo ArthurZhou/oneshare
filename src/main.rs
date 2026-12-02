@@ -722,6 +722,7 @@ async fn main() {
     let trimmed = raw_hmac.trim();
     if trimmed.is_empty()
         || trimmed == "change-me-to-a-random-32-byte-secret"
+        || trimmed == "REPLACE_WITH_A_STRONG_RANDOM_SECRET_AT_LEAST_16_BYTES"
         || trimmed.len() < 16
     {
         panic!(

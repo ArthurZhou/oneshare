@@ -86,9 +86,29 @@ pub struct CallbackQuery {
     pub nonce: Option<String>,
 }
 
+/// Escape HTML special characters so untrusted strings (e.g. `Host` headers)
+/// can never inject markup or script into server-rendered error pages.
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Helper: build an HTML error page that shows the error and provides a "back to login" link.
 /// `base` is the configured URL prefix (may be empty for domain-root serving).
 fn error_page(status: StatusCode, base: &str, title: &str, message: &str) -> Response {
+    let title = html_escape(title);
+    let message = html_escape(message);
+    let base = html_escape(base);
     let body = format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -117,10 +137,10 @@ fn error_page(status: StatusCode, base: &str, title: &str, message: &str) -> Res
 </head>
 <body>
 <div class="card">
-  <h1>?? {title}</h1>
+  <h1>{title}</h1>
   <div class="msg">{message}</div>
   <div class="detail">Status: {status_code}</div>
-  <a class="btn" href="{base}/auth/login">? Retry Login</a>
+  <a class="btn" href="{base}/auth/login">Retry Login</a>
 </div>
 </body>
 </html>"#,
@@ -450,7 +470,7 @@ pub async fn logout(
     jar: CookieJar,
 ) -> impl IntoResponse {
     let session_id = jar
-        .get("fh_session")
+        .get(crate::auth::session::SESSION_COOKIE)
         .map(|c| c.value().to_string())
         .unwrap_or_default();
 
@@ -461,8 +481,6 @@ pub async fn logout(
     if let Ok(Some(user)) = state.db.get_session_user(&session_id) {
         crate::audit::record(&state.db, &user, crate::audit::actions::LOGOUT, "", "");
     }
-
-    let _ = state.db.delete_session(&session_id);
 
     let jar = state
         .session_manager
@@ -484,4 +502,27 @@ pub async fn me(
             is_admin: u.is_admin == 1,
         }),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn error_page_escapes_html_injection() {
+        let resp = error_page(
+            StatusCode::BAD_REQUEST,
+            "/app\" onclick=\"x",
+            "Bad <Host>",
+            "Host <script>alert('xss')</script> rejected",
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
+        assert!(html.contains("&lt;Host&gt;"));
+        assert!(html.contains("/app&quot; onclick=&quot;x/auth/login"));
+    }
 }
