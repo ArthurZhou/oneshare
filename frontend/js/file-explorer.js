@@ -14,6 +14,69 @@ let currentSort = { field: 'name', dir: 'asc' };
 // earlier request can never overwrite a newer navigation.
 let navSeq = 0;
 
+// View, scroll & keyboard focus state
+let currentView = 'list';
+let currentFilePath = null;
+let listRenderedPath = null;
+let focusedRowIndex = -1;
+let editorDirty = false;
+let activeFilter = '';
+let searchMode = false;
+let searchQuery = '';
+const scrollPositions = new Map();
+
+function isTrashEnabled() {
+  return Boolean(window.ONESHARE_TRASH && window.ONESHARE_TRASH.enabled);
+}
+
+function formatRemaining(expiresAt) {
+  if (!expiresAt) return '永久有效';
+  const m = String(expiresAt).trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return `至 ${expiresAt}`;
+  const target = new Date(
+    parseInt(m[1], 10),
+    parseInt(m[2], 10) - 1,
+    parseInt(m[3], 10),
+    parseInt(m[4], 10),
+    parseInt(m[5], 10),
+    parseInt(m[6] || '0', 10)
+  );
+  const diffMs = target.getTime() - Date.now();
+  if (!Number.isFinite(diffMs)) return `至 ${expiresAt}`;
+  if (diffMs <= 0) return '已过期';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return '即将过期';
+  if (mins < 60) return `剩 ${mins} 分钟`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `剩 ${hours} 小时`;
+  const days = Math.floor(hours / 24);
+  return `剩 ${days} 天`;
+}
+
+function confirmLeaveDirtyEditor(onProceed) {
+  if (!editorDirty) {
+    onProceed();
+    return;
+  }
+  showModal(
+    '未保存的更改',
+    '<p class="confirm-msg">当前文件有未保存的编辑内容，确定离开并放弃更改吗？</p>',
+    () => {
+      editorDirty = false;
+      hideModal();
+      onProceed();
+    },
+    { okText: '放弃更改', danger: true }
+  );
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (editorDirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
 // ── Multi-select（多选）──
 // path → { path, name, isDir } of every currently selected entry. Selection
 // is per-directory: navigating always clears it (the entries no longer exist
@@ -66,13 +129,18 @@ function routeFromHash() {
       return;
     } catch (err) { /* malformed path → fall through to the listing */ }
   }
-  loadFiles(getPathFromHash());
+  loadFiles(getPathFromHash(), { restoreScroll: true });
 }
 
 // User-driven navigation: update the address bar and load.
-function navigate(path) {
-  setHashForPath(path);
-  loadFiles(path);
+function navigate(path, opts = {}) {
+  confirmLeaveDirtyEditor(() => {
+    if (currentView === 'list') {
+      scrollPositions.set(currentPath, window.scrollY);
+    }
+    setHashForPath(path);
+    loadFiles(path, opts);
+  });
 }
 
 window.addEventListener('hashchange', () => {
@@ -105,9 +173,24 @@ function setFileListHtml(el, html) {
   el.innerHTML = html;
 }
 
-async function loadFiles(path) {
+async function loadFiles(path, opts = {}) {
   const seq = ++navSeq;
-  currentPath = path || '';
+  const targetPath = path || '';
+  if (currentView === 'list' && listRenderedPath !== null && listRenderedPath !== targetPath) {
+    scrollPositions.set(listRenderedPath, window.scrollY);
+  }
+  currentPath = targetPath;
+  currentView = 'list';
+  currentFilePath = null;
+  editorDirty = false;
+  focusedRowIndex = -1;
+  activeFilter = '';
+  searchMode = false;
+  searchQuery = '';
+  const filterInput = document.getElementById('file-filter');
+  if (filterInput) filterInput.value = '';
+  const filterClear = document.getElementById('file-filter-clear');
+  if (filterClear) filterClear.style.display = 'none';
   // Navigation always clears the stale row selection: the highlighted file
   // no longer exists in this listing (and the selectedFile was only valid in
   // the previous directory). Context-menu selection (openContextMenuAt) does
@@ -118,12 +201,38 @@ async function loadFiles(path) {
   lastCheckIndex = -1;
   updateSelectionBar();
   const el = document.getElementById('file-list');
-  setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+  const refreshBtn = document.getElementById('btn-refresh');
+  const hasContent = !!el.querySelector('.file-row, .empty, .file-view');
+  const isSameDir = listRenderedPath === targetPath && !!el.querySelector('.file-row, .empty');
+  const restoreScrollY = isSameDir
+    ? window.scrollY
+    : (opts.restoreScroll ? (scrollPositions.get(targetPath) || 0) : 0);
+
+  if (refreshBtn) refreshBtn.classList.add('is-spinning');
+  let loadingTimer = null;
+  if (hasContent) {
+    el.classList.add('is-loading');
+    loadingTimer = setTimeout(() => {
+      if (seq === navSeq) {
+        setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+      }
+    }, 180);
+  } else {
+    setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+  }
   const summaryEl = document.getElementById('list-summary');
-  if (summaryEl) summaryEl.textContent = '';
+  if (summaryEl && !hasContent) summaryEl.textContent = '';
+
+  const finishLoading = () => {
+    if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
+    el.classList.remove('is-loading');
+    if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+  };
+
   try {
     const data = await API.listFiles(currentPath);
     if (seq !== navSeq) return;
+    finishLoading();
     currentWritable = !!data.writable;
     // Single-file share: the link IS the file — open its page directly so
     // the receiver lands on the preview/download view.
@@ -131,12 +240,15 @@ async function loadFiles(path) {
       openFileDetail({ path: data.entries[0].path }, true);
       return;
     }
+    listRenderedPath = targetPath;
     renderFiles(data);
     updatePathNav(data);
     updateToolbar();
     updateSelectionBar();
+    requestAnimationFrame(() => window.scrollTo(0, restoreScrollY));
   } catch (e) {
     if (seq !== navSeq) return;
+    finishLoading();
     // The requested directory no longer exists (deleted, moved, or an
     // unknown/deep-link hash): fall back to the root instead of showing a
     // dead-end error, unless we are already at the root (avoid a loop).
@@ -144,6 +256,8 @@ async function loadFiles(path) {
       navigate('');
       return;
     }
+    listRenderedPath = null;
+    if (summaryEl) summaryEl.textContent = '';
     setFileListHtml(el, `
       <div class="empty empty-error">
         <div class="empty-icon">${iconSvg('alert-circle')}</div>
@@ -164,11 +278,25 @@ async function loadFiles(path) {
 function updateToolbar() {
   // At the real root (admin/root ACL) currentWritable is true so uploads are
   // allowed; at the virtual share root it is false so they are disabled.
-  const canWrite = currentWritable;
-  ['btn-upload', 'btn-upload-folder', 'btn-mkdir'].forEach(id => {
+  const canWrite = currentWritable && currentView !== 'file';
+  ['btn-upload', 'btn-upload-folder', 'btn-mkdir', 'btn-new-file'].forEach(id => {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = !canWrite;
   });
+  const permBadge = document.getElementById('dir-perm-badge');
+  if (permBadge) {
+    const showReadOnly = currentView === 'list'
+      && !currentWritable
+      && currentFilesData
+      && !currentFilesData.is_share_root
+      && !SHARE;
+    if (showReadOnly) {
+      permBadge.innerHTML = `${iconSvg('lock')}<span>只读</span>`;
+      permBadge.style.display = 'inline-flex';
+    } else {
+      permBadge.style.display = 'none';
+    }
+  }
 }
 
 function updatePathNav(data) {
@@ -205,17 +333,22 @@ function getSortValue(entry, field) {
   return (entry.name || '').toLowerCase();
 }
 
-function compareEntries(a, b, field) {
+function compareEntries(a, b, field, dir = 'asc') {
   const dirCmp = Number(Boolean(b.is_dir)) - Number(Boolean(a.is_dir));
   if (dirCmp !== 0) return dirCmp;
   const av = getSortValue(a, field);
   const bv = getSortValue(b, field);
+  let cmp = 0;
   if (field === 'name') {
-    return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
+    cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
+  } else {
+    if (av < bv) cmp = -1;
+    else if (av > bv) cmp = 1;
+    if (cmp === 0) {
+      return String(a.name || '').toLowerCase().localeCompare(String(b.name || '').toLowerCase(), undefined, { numeric: true, sensitivity: 'base' });
+    }
   }
-  if (av < bv) return -1;
-  if (av > bv) return 1;
-  return 0;
+  return dir === 'asc' ? cmp : -cmp;
 }
 
 function updateSortIndicators() {
@@ -226,6 +359,7 @@ function updateSortIndicators() {
       indicator.innerHTML = active ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : '';
     }
     cell.classList.toggle('active', active);
+    cell.setAttribute('aria-sort', active ? (currentSort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
   });
 }
 
@@ -236,78 +370,39 @@ function toggleSort(field) {
     currentSort.field = field;
     currentSort.dir = 'asc';
   }
-  if (currentFilesData) {
+  if (searchMode && currentSearchData) {
+    renderSearchResults(currentSearchData);
+  } else if (currentFilesData) {
     renderFiles(currentFilesData);
+    if (activeFilter) applyFileFilter(activeFilter);
   }
 }
 
-function renderFiles(data) {
-  currentFilesData = data;
-  const el = document.getElementById('file-list');
-  const entries = [...(data.entries || [])].sort((a, b) => {
-    const cmp = compareEntries(a, b, currentSort.field);
-    return currentSort.dir === 'asc' ? cmp : -cmp;
-  });
+let currentSearchData = null;
 
-  const summaryEl = document.getElementById('list-summary');
-  if (summaryEl) {
-    summaryEl.textContent = entries.length > 0 ? `${entries.length} 项` : '';
-  }
+function entrySubpath(entry, basePath) {
+  const full = String(entry.path || '');
+  const base = String(basePath || '').replace(/^\/+|\/+$/g, '');
+  let rel = full;
+  if (base && rel.startsWith(base + '/')) rel = rel.slice(base.length + 1);
+  const name = String(entry.name || '');
+  if (rel === name) return '';
+  if (rel.endsWith('/' + name)) return rel.slice(0, rel.length - name.length - 1);
+  const idx = rel.lastIndexOf('/');
+  return idx > 0 ? rel.slice(0, idx) : '';
+}
 
-  if (entries.length === 0) {
-    if (data.is_share_root) {
-      setFileListHtml(el, `
-        <div class="empty">
-          <div class="empty-icon">${iconSvg('lock')}</div>
-          <div class="empty-title">没有共享文件夹</div>
-          <div class="empty-sub">请要求管理员为您授予访问权限</div>
-        </div>`);
-    } else {
-      setFileListHtml(el, `
-        <div class="empty">
-          <div class="empty-icon">${iconSvg('folder')}</div>
-          <div class="empty-title">此文件夹为空</div>
-          ${currentWritable && !SHARE ? '<div class="empty-sub">拖动文件到此处或点击上方按钮上传</div>' : ''}
-        </div>`);
-    }
-    return;
-  }
-
-  let html = `
-    <div class="file-row header">
-      <div class="file-check" id="check-all" title="全选 / 取消全选">${iconSvg('square')}</div>
-      <div class="file-icon"></div>
-      <div class="file-header-cell file-name" data-sort="name">名称 <span class="sort-indicator">${currentSort.field === 'name' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
-      <div class="file-header-cell file-size" data-sort="size">大小 <span class="sort-indicator">${currentSort.field === 'size' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
-      <div class="file-header-cell file-mtime" data-sort="mtime">修改时间 <span class="sort-indicator">${currentSort.field === 'mtime' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
-      <div class="file-actions"></div>
-    </div>`;
-
-  entries.forEach((entry, idx) => {
-    const icon = entry.is_dir ? iconSvg('folder') : fileIcon(entry.name);
-    const sizeStr = entry.is_dir ? '' : formatSize(entry.size);
-    const cls = entry.is_dir ? 'file-row dir' : 'file-row';
-    const sel = selectedPaths.has(entry.path);
-    html += `
-      <div class="${cls}${sel ? ' selected' : ''}" data-path="${escapeHtml(entry.path)}" data-name="${escapeHtml(entry.name)}" data-is-dir="${entry.is_dir}" data-size="${entry.is_dir ? '' : entry.size}" data-idx="${idx}">
-        <div class="file-check" data-check title="选择">${iconSvg(sel ? 'check-square' : 'square')}</div>
-        <div class="file-icon">${icon}</div>
-        <div class="file-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
-        <div class="file-size">${sizeStr}</div>
-        <div class="file-mtime">${escapeHtml(entry.modified)}</div>
-        <div class="file-actions">
-          <button class="btn btn-sm btn-icon" data-action="download" title="${entry.is_dir ? '下载文件夹' : '下载'}">${iconSvg('download')}</button>
-        </div>
-      </div>`;
-  });
-
-  setFileListHtml(el, html);
-  updateSortIndicators();
-
+function wireFileListRows(el, opts = {}) {
   el.querySelectorAll('.file-header-cell[data-sort]').forEach(cell => {
     cell.style.cursor = 'pointer';
     cell.addEventListener('click', () => {
       toggleSort(cell.dataset.sort);
+    });
+    cell.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleSort(cell.dataset.sort);
+      }
     });
   });
 
@@ -364,6 +459,16 @@ function renderFiles(data) {
     });
   });
 
+  // Wire up row overflow buttons ("more-horizontal") to open the context menu.
+  el.querySelectorAll('[data-action="more"]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const row = btn.closest('.file-row');
+      const r = btn.getBoundingClientRect();
+      openContextMenuAt(r.right, r.bottom + 4, row, true);
+    });
+  });
+
   // Wire up context menu: right-click on desktop; on touch, a long-press
   // either lifts the row to drag it or opens the menu (attachRowTouch).
   el.querySelectorAll('.file-row').forEach(row => {
@@ -375,32 +480,56 @@ function renderFiles(data) {
     attachRowTouch(row);
   });
 
-  // Wire up drag-to-move: rows are only armed for dragging after a short
-  // hold (armDragHold), so quick clicks and scroll-drags still work. Drop
-  // targets are handled on the container + breadcrumb in setupMoveDragDrop.
-  // Share visitors are read-only, so skip move-drag wiring in SHARE mode.
-  if (!SHARE) {
+  // Wire up drag-to-move: rows are directly draggable when writable (no
+  // hold delay on desktop). Pointerdown on interactive controls blocks
+  // accidental drag initiation. Share visitors are read-only, so skip.
+  if (!SHARE && !opts.disableDrag) {
     el.querySelectorAll('.file-row').forEach(row => {
       if (row.classList.contains('header')) return;
+      if (currentWritable) {
+        row.setAttribute('draggable', 'true');
+      } else {
+        row.removeAttribute('draggable');
+      }
       row.addEventListener('pointerdown', (e) => {
-        if (e.pointerType !== 'mouse') return;         // touch/pen use the long-press menu
-        if (e.button !== 0) return;                    // left button only
-        if (e.target.closest('[data-action], .file-check')) return; // not from action buttons/checkbox
-        armDragHold(row, e);
+        if (e.target.closest('[data-action], .file-check')) {
+          dragBlockedByControl = true;
+        } else {
+          dragBlockedByControl = false;
+        }
       });
+      row.addEventListener('pointerup', () => { dragBlockedByControl = false; });
+      row.addEventListener('pointercancel', () => { dragBlockedByControl = false; });
       row.addEventListener('dragstart', (e) => {
-        holdRow = null; // drag started; the mouseup cleanup must not un-arm us
+        if (dragBlockedByControl || !currentWritable) {
+          dragBlockedByControl = false;
+          e.preventDefault();
+          return;
+        }
         dragSource = { path: row.dataset.path, name: row.dataset.name, isDir: row.dataset.isDir === 'true' };
+        dragPayload = selectedPaths.has(dragSource.path) && selectedPaths.size > 1
+          ? [...selectedPaths.values()]
+          : [dragSource];
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
           try {
             e.dataTransfer.setData('application/x-oneshare-move', row.dataset.path);
             e.dataTransfer.setData('text/plain', row.dataset.name);
           } catch (err) { /* some browsers restrict setData during dragstart */ }
+          const ghost = document.createElement('div');
+          ghost.className = 'drag-ghost';
+          ghost.style.left = '-9999px';
+          ghost.style.top = '-9999px';
+          ghost.textContent = dragPayload.length > 1
+            ? `移动 ${dragPayload.length} 项`
+            : `移动 ${dragSource.name}`;
+          document.body.appendChild(ghost);
+          try { e.dataTransfer.setDragImage(ghost, 14, 14); } catch (err) { /* noop */ }
+          requestAnimationFrame(() => ghost.remove());
         }
         // Multi-select aware: dragging one row of a multi-selection moves ALL
         // selected entries — give them the dragging visual too.
-        if (selectedPaths.has(dragSource.path)) {
+        if (selectedPaths.has(dragSource.path) && selectedPaths.size > 1) {
           document.querySelectorAll('#file-list .file-row').forEach(r => {
             if (selectedPaths.has(r.dataset.path)) r.classList.add('dragging');
           });
@@ -410,9 +539,9 @@ function renderFiles(data) {
       });
       row.addEventListener('dragend', () => {
         dragSource = null;
+        dragPayload = [];
+        dragBlockedByControl = false;
         document.querySelectorAll('#file-list .file-row.dragging').forEach(r => r.classList.remove('dragging'));
-        row.removeAttribute('draggable');
-        cancelDragHold();
         clearDropTargets();
         clearAutoEnter();
       });
@@ -421,9 +550,242 @@ function renderFiles(data) {
 
   // Keep check-all icon in sync when re-rendering (e.g. after toggleSort).
   renderSelectionState();
+  applyFocusedRow();
 }
 
-function openContextMenuAt(x, y, row) {
+function buildTableHtml(entries, opts = {}) {
+  const sortAttr = (field) => currentSort.field === field
+    ? (currentSort.dir === 'asc' ? 'ascending' : 'descending')
+    : 'none';
+
+  let html = `
+    <div class="file-row header">
+      <div class="file-check" id="check-all" title="全选 / 取消全选">${iconSvg('square')}</div>
+      <div class="file-icon"></div>
+      <div class="file-header-cell file-name" data-sort="name" tabindex="0" role="button" aria-sort="${sortAttr('name')}">名称 <span class="sort-indicator">${currentSort.field === 'name' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
+      <div class="file-header-cell file-size" data-sort="size" tabindex="0" role="button" aria-sort="${sortAttr('size')}">大小 <span class="sort-indicator">${currentSort.field === 'size' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
+      <div class="file-header-cell file-mtime" data-sort="mtime" tabindex="0" role="button" aria-sort="${sortAttr('mtime')}">修改时间 <span class="sort-indicator">${currentSort.field === 'mtime' ? iconSvg(currentSort.dir === 'asc' ? 'chevron-up' : 'chevron-down') : ''}</span></div>
+      <div class="file-actions"></div>
+    </div>`;
+
+  entries.forEach((entry, idx) => {
+    const icon = entry.is_dir ? iconSvg('folder') : fileIcon(entry.name);
+    const sizeStr = entry.is_dir ? '' : formatSize(entry.size);
+    const cls = entry.is_dir ? 'file-row dir' : 'file-row';
+    const sel = selectedPaths.has(entry.path);
+    const sub = opts.showSubpath ? entrySubpath(entry, opts.basePath) : '';
+    const nameHtml = sub
+      ? `${escapeHtml(entry.name)} <span class="file-subpath">${escapeHtml(sub)}</span>`
+      : escapeHtml(entry.name);
+    html += `
+      <div class="${cls}${sel ? ' selected' : ''}" data-path="${escapeHtml(entry.path)}" data-name="${escapeHtml(entry.name)}" data-is-dir="${entry.is_dir}" data-size="${entry.is_dir ? '' : entry.size}" data-idx="${idx}">
+        <div class="file-check" data-check title="选择">${iconSvg(sel ? 'check-square' : 'square')}</div>
+        <div class="file-icon">${icon}</div>
+        <div class="file-name" title="${escapeHtml(entry.path || entry.name)}">${nameHtml}</div>
+        <div class="file-size">${sizeStr}</div>
+        <div class="file-mtime">${escapeHtml(entry.modified)}</div>
+        <div class="file-actions">
+          <button class="btn btn-sm btn-icon" data-action="download" title="${entry.is_dir ? '下载文件夹' : '下载'}" aria-label="${entry.is_dir ? '下载文件夹' : '下载'}">${iconSvg('download')}</button>
+          ${SHARE ? '' : `<button class="btn btn-sm btn-icon" data-action="more" title="更多操作" aria-label="更多操作">${iconSvg('more-horizontal')}</button>`}
+        </div>
+      </div>`;
+  });
+
+  return html;
+}
+
+function renderFiles(data) {
+  currentFilesData = data;
+  currentSearchData = null;
+  const el = document.getElementById('file-list');
+  const entries = [...(data.entries || [])].sort((a, b) =>
+    compareEntries(a, b, currentSort.field, currentSort.dir)
+  );
+
+  const summaryEl = document.getElementById('list-summary');
+  if (summaryEl) {
+    summaryEl.textContent = entries.length > 0 ? `${entries.length} 项` : '';
+  }
+
+  if (entries.length === 0) {
+    if (data.is_share_root) {
+      setFileListHtml(el, `
+        <div class="empty">
+          <div class="empty-icon">${iconSvg('lock')}</div>
+          <div class="empty-title">没有共享文件夹</div>
+          <div class="empty-sub">请要求管理员为您授予访问权限</div>
+        </div>`);
+    } else {
+      setFileListHtml(el, `
+        <div class="empty">
+          <div class="empty-icon">${iconSvg('folder')}</div>
+          <div class="empty-title">此文件夹为空</div>
+          ${currentWritable && !SHARE ? '<div class="empty-sub">拖动文件到此处或点击上方按钮上传</div>' : ''}
+        </div>`);
+    }
+    return;
+  }
+
+  setFileListHtml(el, buildTableHtml(entries));
+  updateSortIndicators();
+  wireFileListRows(el);
+}
+
+function renderSearchResults(res) {
+  currentSearchData = res;
+  const el = document.getElementById('file-list');
+  const entries = [...(res.entries || [])].sort((a, b) =>
+    compareEntries(a, b, currentSort.field, currentSort.dir)
+  );
+  const count = entries.length;
+  const truncNote = res.truncated ? ` · 已截断（仅显示前 ${count} 项）` : '';
+  const banner = `
+    <div class="search-banner">
+      <div class="search-banner-text">
+        ${iconSvg('search')}
+        <span>搜索 "<strong>${escapeHtml(res.query)}</strong>" · 找到 ${count} 项（含子目录）${escapeHtml(truncNote)}</span>
+      </div>
+      <button type="button" class="btn btn-sm" id="btn-exit-search">${iconSvg('x')}<span>退出搜索</span></button>
+    </div>`;
+
+  const summaryEl = document.getElementById('list-summary');
+  if (summaryEl) summaryEl.textContent = `${count} 项`;
+
+  if (count === 0) {
+    setFileListHtml(el, `${banner}
+      <div class="empty">
+        <div class="empty-icon">${iconSvg('search')}</div>
+        <div class="empty-title">未找到匹配项</div>
+        <div class="empty-sub">尝试换一个关键词，或退出搜索浏览当前目录</div>
+      </div>`);
+  } else {
+    setFileListHtml(el, banner + buildTableHtml(entries, { showSubpath: true, basePath: res.base_path || currentPath }));
+    updateSortIndicators();
+    wireFileListRows(el, { disableDrag: true });
+  }
+  document.getElementById('btn-exit-search')?.addEventListener('click', () => exitSearchMode());
+}
+
+function applyFileFilter(q) {
+  const raw = String(q || '');
+  activeFilter = raw;
+  const clearBtn = document.getElementById('file-filter-clear');
+  if (clearBtn) clearBtn.style.display = (raw || searchMode) ? '' : 'none';
+  if (currentView !== 'list' || searchMode) return;
+
+  const ql = raw.trim().toLowerCase();
+  const el = document.getElementById('file-list');
+  if (!el) return;
+  const rows = [...el.querySelectorAll('.file-row:not(.header)')];
+  const total = rows.length;
+  let shown = 0;
+  rows.forEach(row => {
+    const match = !ql || String(row.dataset.name || '').toLowerCase().includes(ql);
+    row.style.display = match ? '' : 'none';
+    if (match) shown++;
+  });
+
+  const summaryEl = document.getElementById('list-summary');
+  if (summaryEl) {
+    if (total === 0) summaryEl.textContent = '';
+    else summaryEl.textContent = ql ? `显示 ${shown} / ${total} 项` : `${total} 项`;
+  }
+
+  let emptyEl = el.querySelector('.filter-empty');
+  if (ql && total > 0 && shown === 0) {
+    if (!emptyEl) {
+      emptyEl = document.createElement('div');
+      emptyEl.className = 'filter-empty';
+      el.appendChild(emptyEl);
+    }
+    const trimmed = raw.trim();
+    emptyEl.innerHTML = `
+      <div>当前目录无匹配项</div>
+      <button type="button" class="btn btn-sm" id="btn-filter-deep">${iconSvg('search')}<span>在子目录中搜索 "${escapeHtml(trimmed)}"</span></button>`;
+    emptyEl.style.display = '';
+    emptyEl.querySelector('#btn-filter-deep')?.addEventListener('click', () => runDeepSearch(trimmed));
+  } else if (emptyEl) {
+    emptyEl.remove();
+  }
+}
+
+async function runDeepSearch(rawQ) {
+  const input = document.getElementById('file-filter');
+  const q = String(rawQ != null ? rawQ : (input ? input.value : '')).trim();
+  if (!q) {
+    exitSearchMode();
+    return;
+  }
+  const doSearch = async () => {
+    const seq = ++navSeq;
+    const el = document.getElementById('file-list');
+    const refreshBtn = document.getElementById('btn-refresh');
+    if (refreshBtn) refreshBtn.classList.add('is-spinning');
+    if (el) el.classList.add('is-loading');
+    let loadingTimer = setTimeout(() => {
+      if (seq === navSeq && el) {
+        setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>搜索中...</span></div>`);
+      }
+    }, 180);
+
+    const finishLoading = () => {
+      if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
+      if (el) el.classList.remove('is-loading');
+      if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+    };
+
+    try {
+      const res = await API.searchFiles(currentPath, q, 100);
+      if (seq !== navSeq) return;
+      finishLoading();
+      currentView = 'list';
+      currentFilePath = null;
+      editorDirty = false;
+      searchMode = true;
+      searchQuery = q;
+      activeFilter = q;
+      if (input) input.value = q;
+      const clearBtn = document.getElementById('file-filter-clear');
+      if (clearBtn) clearBtn.style.display = '';
+      clearSelection();
+      focusedRowIndex = -1;
+      updateToolbar();
+      renderSearchResults(res);
+    } catch (e) {
+      if (seq !== navSeq) return;
+      finishLoading();
+      showToast('搜索失败: ' + e.message, 'error');
+    }
+  };
+
+  if (currentView === 'file') {
+    confirmLeaveDirtyEditor(doSearch);
+  } else {
+    await doSearch();
+  }
+}
+
+function exitSearchMode() {
+  const input = document.getElementById('file-filter');
+  if (input) input.value = '';
+  const clearBtn = document.getElementById('file-filter-clear');
+  if (clearBtn) clearBtn.style.display = 'none';
+  const wasSearchMode = searchMode;
+  activeFilter = '';
+  searchMode = false;
+  searchQuery = '';
+  currentSearchData = null;
+  if (currentView === 'list' && currentFilesData) {
+    if (wasSearchMode) {
+      renderFiles(currentFilesData);
+      updateToolbar();
+    } else {
+      applyFileFilter('');
+    }
+  }
+}
+
+function openContextMenuAt(x, y, row, alignRight = false) {
   selectedFile = {
     path: row.dataset.path,
     name: row.dataset.name,
@@ -431,18 +793,105 @@ function openContextMenuAt(x, y, row) {
     // Empty for directories (their `FileEntry.size` is not a recursive sum).
     size: row.dataset.size === '' ? undefined : Number(row.dataset.size),
   };
-  showContextMenu(x, y, selectedFile);
+  showContextMenu(x, y, selectedFile, row, alignRight);
 }
 
-// ── Multi-select helpers ──
+// ── Multi-select & keyboard focus helpers ──
 
-// Ctrl/Cmd+click on a row toggles its selection instead of opening it.
-// Returns true when the click was consumed as a selection toggle.
+// Ctrl/Cmd+click toggles selection; Shift+click selects a range.
+// Returns true when the click was consumed as a selection action.
 function rowClickSelect(row, e) {
-  if (!(e.ctrlKey || e.metaKey)) return false;
-  toggleRowSelection(row);
-  lastCheckIndex = parseInt(row.dataset.idx, 10);
-  return true;
+  const idx = parseInt(row.dataset.idx, 10);
+  if (e.ctrlKey || e.metaKey) {
+    toggleRowSelection(row);
+    lastCheckIndex = idx;
+    return true;
+  }
+  if (e.shiftKey) {
+    const start = lastCheckIndex >= 0 ? lastCheckIndex : 0;
+    selectRange(start, idx);
+    window.getSelection()?.removeAllRanges();
+    lastCheckIndex = idx;
+    return true;
+  }
+  return false;
+}
+
+function getDataRows() {
+  return [...document.querySelectorAll('#file-list .file-row:not(.header)')];
+}
+
+function applyFocusedRow() {
+  const rows = getDataRows();
+  rows.forEach((r, i) => r.classList.toggle('kb-focus', i === focusedRowIndex));
+}
+
+function moveRowFocus(delta) {
+  const rows = getDataRows();
+  if (!rows.length) return;
+  if (focusedRowIndex < 0) {
+    focusedRowIndex = delta >= 0 ? 0 : rows.length - 1;
+  } else {
+    focusedRowIndex = Math.max(0, Math.min(rows.length - 1, focusedRowIndex + delta));
+  }
+  applyFocusedRow();
+  rows[focusedRowIndex]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function getFocusedRowEntry() {
+  const rows = getDataRows();
+  if (focusedRowIndex < 0 || focusedRowIndex >= rows.length) return null;
+  return selectionEntryFromRow(rows[focusedRowIndex]);
+}
+
+function openFocusedRow() {
+  const rows = getDataRows();
+  if (focusedRowIndex < 0 || focusedRowIndex >= rows.length) return;
+  const row = rows[focusedRowIndex];
+  if (row.dataset.isDir === 'true') {
+    navigate(row.dataset.path);
+  } else {
+    openFileDetail({ path: row.dataset.path, name: row.dataset.name });
+  }
+}
+
+function toggleFocusedRowSelection() {
+  const rows = getDataRows();
+  if (focusedRowIndex < 0 || focusedRowIndex >= rows.length) return;
+  toggleRowSelection(rows[focusedRowIndex]);
+  lastCheckIndex = parseInt(rows[focusedRowIndex].dataset.idx, 10);
+}
+
+function navigateUp() {
+  if (currentView === 'file') {
+    navigate(currentPath, { restoreScroll: true });
+    return;
+  }
+  if (!currentPath) return;
+  const parent = currentPath.split('/').slice(0, -1).join('/');
+  navigate(parent, { restoreScroll: true });
+}
+
+function getSortedFileSiblings() {
+  if (!currentFilesData || !Array.isArray(currentFilesData.entries)) return [];
+  return [...currentFilesData.entries]
+    .filter(e => !e.is_dir)
+    .sort((a, b) => compareEntries(a, b, currentSort.field, currentSort.dir));
+}
+
+function navigateSiblingFile(delta) {
+  if (currentView !== 'file' || !currentFilePath) return;
+  const siblings = getSortedFileSiblings();
+  if (siblings.length <= 1) return;
+  const idx = siblings.findIndex(s => s.path === currentFilePath);
+  if (idx < 0) return;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= siblings.length) return;
+  const target = siblings[nextIdx];
+  confirmLeaveDirtyEditor(() => {
+    editorDirty = false;
+    openFileDetail({ path: target.path, name: target.name });
+  });
 }
 
 function selectionEntryFromRow(row) {
@@ -519,12 +968,18 @@ function updateSelectionBar() {
   const bar = document.getElementById('selection-bar');
   if (!bar) return;
   if (selectedPaths.size === 0) {
-    bar.style.display = 'none';
+    bar.classList.remove('visible');
     return;
   }
-  bar.style.display = 'flex';
+  bar.classList.add('visible');
   const count = document.getElementById('selection-count');
   if (count) count.textContent = `已选择 ${selectedPaths.size} 项`;
+  const delBtn = document.getElementById('sel-delete');
+  if (delBtn) delBtn.disabled = !currentWritable;
+  const moveBtn = document.getElementById('sel-move');
+  if (moveBtn) moveBtn.disabled = !currentWritable;
+  const shareBtn = document.getElementById('sel-share');
+  if (shareBtn) shareBtn.disabled = !currentUser;
 }
 
 // Batch-download every selected entry as ONE transfer task: transfers run
@@ -612,7 +1067,7 @@ async function runBatchDownloadTask(t, items) {
       updateTransfer(t.id, { done: completed, total: knownTotal });
     }
     updateTransfer(t.id, { status: 'done', done: knownTotal, total: knownTotal, finalizing: false });
-    setTimeout(() => removeTransfer(t.id), 3000);
+    scheduleAutoRemoveTransfer(t.id);
   } catch (e) {
     finalizeTransferError(t, e, { done: completed, total: knownTotal });
   } finally {
@@ -627,10 +1082,14 @@ function deleteSelected() {
   const preview = items.slice(0, 8).map(i => escapeHtml(i.name)).join('、')
     + (items.length > 8 ? ` 等 ${items.length} 项` : '');
   const hasDir = items.some(i => i.isDir);
+  const trash = isTrashEnabled();
+  const warnMsg = trash
+    ? (hasDir ? '选中的文件夹及其全部内容将移入回收站，可由管理员恢复。' : '将移入回收站，可由管理员恢复。')
+    : (hasDir ? '选中的文件夹及其全部内容将永久删除且不可恢复！' : '将永久删除且不可恢复！');
   showModal('批量删除', `
-    <p>确定要删除选中的 ${items.length} 项吗？</p>
-    <p style="font-size:0.9em;color:var(--muted);word-break:break-all">${preview}</p>
-    ${hasDir ? '<p style="color:var(--error);font-size:0.85em">选中的文件夹及其全部内容都将被删除！</p>' : ''}
+    <p class="confirm-msg">确定要删除选中的 ${items.length} 项吗？</p>
+    <p style="font-size:0.9em;color:var(--muted);word-break:break-all;margin-top:6px">${preview}</p>
+    <p class="${trash ? 'confirm-note' : 'confirm-warn'}">${warnMsg}</p>
   `, async () => {
     let failed = 0;
     for (const it of items) {
@@ -644,32 +1103,108 @@ function deleteSelected() {
     hideModal();
     loadFiles(currentPath);
     if (failed) showToast(`${failed} 项删除失败`, 'error');
-    else showToast(`已删除 ${items.length} 项`, 'success');
+    else showToast(trash ? `已移入回收站 (${items.length} 项)` : `已删除 ${items.length} 项`, 'success');
   }, { okText: '删除', danger: true });
 }
 
-function showContextMenu(x, y, file) {
+function showContextMenu(x, y, file, anchorRow = null, alignRight = false) {
   const menu = document.getElementById('ctx-menu');
-  menu.style.display = 'block';
-  // Keep the menu inside the viewport — important on touch, where the finger
-  // is usually near the bottom/edge of the screen.
-  const r = menu.getBoundingClientRect();
-  const px = Math.min(x, Math.max(0, window.innerWidth - r.width - 8));
-  const py = Math.min(y, Math.max(0, window.innerHeight - r.height - 8));
-  menu.style.left = px + 'px';
-  menu.style.top = py + 'px';
+  if (!menu) return;
 
-  // Download is available for both files and folders (folders download as a tree/ZIP)
+  // Clear previous highlight and highlight active target row(s).
+  document.querySelectorAll('#file-list .file-row.ctx-active').forEach(r => r.classList.remove('ctx-active'));
+  const isBatch = selectedPaths.size > 1 && selectedPaths.has(file.path);
+  if (isBatch) {
+    document.querySelectorAll('#file-list .file-row:not(.header)').forEach(r => {
+      if (selectedPaths.has(r.dataset.path)) r.classList.add('ctx-active');
+    });
+  } else if (anchorRow) {
+    anchorRow.classList.add('ctx-active');
+  }
+
+  const batchN = selectedPaths.size;
+  const visMap = {
+    download: true,
+    share: !SHARE && !!currentUser,
+    move: !SHARE && currentWritable,
+    'calc-size': !isBatch && file.isDir,
+    rename: !isBatch && !SHARE && currentWritable,
+    acl: !isBatch && !SHARE && !!(currentUser && currentUser.is_admin),
+    delete: !SHARE && currentWritable,
+  };
+  const labelMap = {
+    download: isBatch ? `下载选中 (${batchN})` : '下载',
+    share: isBatch ? `分享选中 (${batchN})` : '分享',
+    move: isBatch ? `移动选中 (${batchN})` : '移动到...',
+    'calc-size': '计算大小',
+    rename: '重命名',
+    acl: '访问控制',
+    delete: isBatch ? `删除选中 (${batchN})` : '删除',
+  };
+
+  let visibleBeforeDanger = 0;
   menu.querySelectorAll('.ctx-item').forEach(item => {
+    const action = item.dataset.action;
+    const show = !!visMap[action];
+    item.style.display = show ? '' : 'none';
+    const labelSpan = item.querySelector('span');
+    if (labelSpan && labelMap[action]) labelSpan.textContent = labelMap[action];
+    if (action === 'delete') {
+      item.classList.toggle('no-divider', visibleBeforeDanger === 0);
+    } else if (show) {
+      visibleBeforeDanger++;
+    }
     item.onclick = () => {
       hideContextMenu();
-      handleContextAction(item.dataset.action, file);
+      if (isBatch) {
+        if (action === 'download') downloadSelected();
+        else if (action === 'share') showShareModal([...selectedPaths.values()]);
+        else if (action === 'move') showMoveModal([...selectedPaths.values()]);
+        else if (action === 'delete') deleteSelected();
+      } else {
+        handleContextAction(action, file, anchorRow);
+      }
     };
   });
+
+  menu.style.display = 'block';
+  // Measure & clamp inside viewport with edge flip and matching transform-origin.
+  const r = menu.getBoundingClientRect();
+  const pad = 8;
+  let px = alignRight ? (x - r.width) : x;
+  let originX = alignRight ? 'right' : 'left';
+  if (px + r.width > window.innerWidth - pad) {
+    px = Math.max(pad, window.innerWidth - r.width - pad);
+    originX = 'right';
+  }
+  if (px < pad) {
+    px = pad;
+    originX = 'left';
+  }
+  let py = y;
+  let originY = 'top';
+  if (py + r.height > window.innerHeight - pad) {
+    const flipped = y - r.height;
+    if (flipped >= pad) {
+      py = flipped;
+      originY = 'bottom';
+    } else {
+      py = Math.max(pad, window.innerHeight - r.height - pad);
+      originY = 'bottom';
+    }
+  }
+  menu.style.left = px + 'px';
+  menu.style.top = py + 'px';
+  menu.style.transformOrigin = `${originY} ${originX}`;
+  menu.style.animation = 'none';
+  void menu.offsetWidth;
+  menu.style.animation = '';
 }
 
 function hideContextMenu() {
-  document.getElementById('ctx-menu').style.display = 'none';
+  const menu = document.getElementById('ctx-menu');
+  if (menu) menu.style.display = 'none';
+  document.querySelectorAll('#file-list .file-row.ctx-active').forEach(r => r.classList.remove('ctx-active'));
 }
 
 // ── Touch: long-press lifts a row to drag, or opens the context menu ──
@@ -678,7 +1213,7 @@ function hideContextMenu() {
 // onto a folder row, a breadcrumb link, or the blank area of the current
 // dir); if it lifts without moving, the context menu opens (old long-press
 // behavior). Moving before the lift is treated as a scroll and cancels it.
-const TOUCH_LIFT_MS = 400;
+const TOUCH_LIFT_MS = 350;
 const TOUCH_LIFT_MOVE_TOLERANCE = 10; // px of travel before the lift that cancels
 const TOUCH_DRAG_START_TOLERANCE = 8; // px of travel after the lift that starts a drag
 // Clicks on a ROW are swallowed for this long after a touch gesture, so the
@@ -687,6 +1222,19 @@ const TOUCH_DRAG_START_TOLERANCE = 8; // px of travel after the lift that starts
 // menu itself are never affected, so a tap on a menu item always works even
 // if the browser happened not to emit the synthetic row click.
 let suppressRowClicksUntil = 0;
+
+function removeTouchGhost() {
+  if (touchGhostEl) {
+    touchGhostEl.remove();
+    touchGhostEl = null;
+  }
+}
+
+function positionTouchGhost(x, y) {
+  if (!touchGhostEl) return;
+  touchGhostEl.style.left = Math.min(window.innerWidth - 20, x + 12) + 'px';
+  touchGhostEl.style.top = Math.max(8, y - 36) + 'px';
+}
 
 function attachRowTouch(row) {
   let timer = null;
@@ -705,6 +1253,7 @@ function attachRowTouch(row) {
     touchId = null;
     touchTarget = null;
     row.classList.remove('dragging');
+    removeTouchGhost();
   };
 
   row.addEventListener('touchstart', (e) => {
@@ -720,9 +1269,8 @@ function attachRowTouch(row) {
     startY = lastY = t.clientY;
     timer = setTimeout(() => {
       timer = null;
-      if (SHARE) {
-        // Share visitors are read-only: long-press opens the context menu
-        // directly without lifting/dragging the row.
+      if (SHARE || !currentWritable) {
+        // Read-only: long-press opens the context menu directly.
         if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* noop */ } }
         openContextMenuAt(startX, startY, row);
         suppressRowClicksUntil = Date.now() + 800;
@@ -731,7 +1279,19 @@ function attachRowTouch(row) {
       }
       lifted = true;
       dragSource = { path: row.dataset.path, name: row.dataset.name, isDir: row.dataset.isDir === 'true' };
+      dragPayload = selectedPaths.has(dragSource.path) && selectedPaths.size > 1
+        ? [...selectedPaths.values()]
+        : [dragSource];
       row.classList.add('dragging');
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* noop */ } }
+      removeTouchGhost();
+      touchGhostEl = document.createElement('div');
+      touchGhostEl.className = 'touch-drag-ghost';
+      touchGhostEl.textContent = dragPayload.length > 1
+        ? `移动 ${dragPayload.length} 项`
+        : `移动 ${dragSource.name}`;
+      document.body.appendChild(touchGhostEl);
+      positionTouchGhost(lastX, lastY);
     }, TOUCH_LIFT_MS);
   }, { passive: true });
 
@@ -748,6 +1308,8 @@ function attachRowTouch(row) {
       }
       return;
     }
+    e.preventDefault();
+    positionTouchGhost(lastX, lastY);
     if (!dragging) {
       if (Math.abs(t.clientX - startX) > TOUCH_DRAG_START_TOLERANCE ||
           Math.abs(t.clientY - startY) > TOUCH_DRAG_START_TOLERANCE) {
@@ -760,9 +1322,9 @@ function attachRowTouch(row) {
     touchTarget = dropTargetFromPoint(lastX, lastY);
     applyTargetHighlight(touchTarget);
     armAutoEnter(touchTarget && touchTarget.kind === 'dir' ? touchTarget.path : null, touchTarget ? touchTarget.el : null);
-  }, { passive: true });
+  }, { passive: false });
 
-  row.addEventListener('touchend', (e) => {
+  row.addEventListener('touchend', () => {
     clearTimer();
     if (!lifted) return;
     const wasDragging = dragging;
@@ -774,6 +1336,7 @@ function attachRowTouch(row) {
         performMove(target.path);
       } else {
         dragSource = null; // dropped nowhere
+        dragPayload = [];
       }
       suppressRowClicksUntil = Date.now() + 800;
     } else {
@@ -781,6 +1344,7 @@ function attachRowTouch(row) {
       if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* noop */ } }
       openContextMenuAt(startX, startY, row);
       dragSource = null;
+      dragPayload = [];
       suppressRowClicksUntil = Date.now() + 800;
     }
   }, { passive: true });
@@ -788,6 +1352,7 @@ function attachRowTouch(row) {
   row.addEventListener('touchcancel', () => {
     cleanup();
     dragSource = null;
+    dragPayload = [];
     clearDropTargets();
     clearAutoEnter();
   });
@@ -806,7 +1371,23 @@ document.addEventListener('click', (e) => {
   }
 }, true);
 
-async function handleContextAction(action, file) {
+async function calculateFolderSize(row, path) {
+  const sizeCell = row ? row.querySelector('.file-size') : null;
+  const prevHtml = sizeCell ? sizeCell.innerHTML : '';
+  if (sizeCell) sizeCell.innerHTML = iconSvg('refresh-cw', 'spin');
+  const name = row ? (row.dataset.name || path) : path;
+  try {
+    const res = await API.getPathSize(path);
+    const sizeText = formatSize(res.size);
+    if (sizeCell && document.contains(sizeCell)) sizeCell.textContent = sizeText;
+    showToast(`${name}: ${sizeText}`, 'info');
+  } catch (e) {
+    if (sizeCell && document.contains(sizeCell)) sizeCell.innerHTML = prevHtml;
+    showToast('计算大小失败: ' + e.message, 'error');
+  }
+}
+
+async function handleContextAction(action, file, anchorRow = null) {
   switch (action) {
     case 'download':
       if (file.isDir) await downloadFolder(file.path, file.name);
@@ -815,8 +1396,19 @@ async function handleContextAction(action, file) {
     case 'share':
       showShareModal([file]);
       break;
+    case 'move':
+      showMoveModal([file]);
+      break;
+    case 'calc-size':
+      await calculateFolderSize(anchorRow, file.path);
+      break;
     case 'rename':
       showRenameModal(file);
+      break;
+    case 'acl':
+      if (typeof openAdminAt === 'function') {
+        openAdminAt('acl', { prefillPath: file.path ? '/' + file.path : '/' });
+      }
       break;
     case 'delete':
       showDeleteConfirm(file);
@@ -831,6 +1423,9 @@ let nextTransferId = 1;
 
 function addTransfer(transfer) {
   transfer.id = nextTransferId++;
+  // Tasks run as soon as they are added (no queue), so this is the true start
+  // of the elapsed clock used for the average-speed readout.
+  transfer._startedAt = performance.now();
   transfers.push(transfer);
   renderTransfers();
 }
@@ -841,15 +1436,51 @@ function updateTransfer(id, patch) {
   // A user-cancelled row is final: late engine events (e.g. a progress tail
   // or an error after the force-cancel failsafe fired) must not resurrect it.
   if (t.status === 'cancelled' && patch.status && patch.status !== 'cancelled') return;
+  // Feed the speed estimator BEFORE overwriting `done` — it needs the delta
+  // against the previous byte count.
+  if (patch.done != null && patch.done !== t.done) noteSpeed(t, patch.done);
   Object.assign(t, patch);
+  // Freeze the elapsed clock on the first final state so a row rendered again
+  // later (another transfer still ticking) doesn't inflate 耗时/平均.
+  if (!t._endedAt && (t.status === 'done' || t.status === 'error' || t.status === 'cancelled')) {
+    t._endedAt = performance.now();
+  }
   renderTransfers();
 }
 
-function removeTransfer(id) {
+function removeTransfer(id, animate = false) {
   const t = transfers.find(x => x.id === id);
-  if (t) clearTimeout(t._cancelTimer);
-  transfers = transfers.filter(x => x.id !== id);
-  renderTransfers();
+  if (t) {
+    clearTimeout(t._cancelTimer);
+    clearTimeout(t._autoRemoveTimer);
+  }
+  const doRemove = () => {
+    transfers = transfers.filter(x => x.id !== id);
+    renderTransfers();
+  };
+  if (animate) {
+    const row = document.querySelector(`#transfers-list [data-xfer-id="${id}"]`);
+    if (row && !row.classList.contains('removing')) {
+      row.classList.add('removing');
+      setTimeout(doRemove, 180);
+      return;
+    }
+  }
+  doRemove();
+}
+
+function scheduleAutoRemoveTransfer(id, delay = 5500) {
+  const t = transfers.find(x => x.id === id);
+  if (!t) return;
+  clearTimeout(t._autoRemoveTimer);
+  t._autoRemoveTimer = setTimeout(() => {
+    const panel = document.getElementById('transfers-panel');
+    if (panel && panel.matches(':hover')) {
+      scheduleAutoRemoveTransfer(id, 2000);
+      return;
+    }
+    removeTransfer(id, true);
+  }, delay);
 }
 
 function transferStatusLabel(t) {
@@ -885,6 +1516,113 @@ function transferPct(t) {
 function finalizingPct(t) {
   if (t.total > 0) return Math.min(100, Math.round(((t.done || 0) / t.total) * 100));
   return 99;
+}
+
+// ── Transfers: live speed readout ──
+//
+// The SDK's progress events only carry `{ done, total }`, so throughput is
+// derived here from successive (timestamp, bytes) samples. An EWMA smooths the
+// number so it doesn't flicker with every chunk ack, and the readout decays
+// (rather than freezing on a stale value) when progress stalls or the transfer
+// enters the finalize handshake.
+const SPEED_MIN_DT_MS = 150;   // ignore micro-windows (bursty chunk acks)
+const SPEED_STALE_MS = 2000;   // no sample for this long → speed reads 0
+const SPEED_EWMA = 0.4;        // weight of the newest sample
+
+function noteSpeed(t, done) {
+  const now = performance.now();
+  if (t._startedAt == null) t._startedAt = now;
+  const prev = t._spdPrev;
+  if (!prev || done < prev.bytes) {
+    // First sample, or progress went backwards (a new item inside a batch):
+    // restart the measurement window instead of producing a bogus rate.
+    t._spdPrev = { at: now, bytes: done };
+    if (prev) t._spd = 0;
+    return;
+  }
+  const dt = now - prev.at;
+  if (dt < SPEED_MIN_DT_MS) return; // keep accumulating on the previous sample
+  const inst = ((done - prev.bytes) * 1000) / dt;
+  t._spd = t._spd ? t._spd * (1 - SPEED_EWMA) + inst * SPEED_EWMA : inst;
+  // Remember the typical sample spacing: on a slow link progress events are
+  // seconds apart, so the readout must stay valid for a matching while (see
+  // transferSpeed) instead of blanking right after every update.
+  t._spdDt = t._spdDt ? t._spdDt * 0.7 + dt * 0.3 : dt;
+  t._spdPrev = { at: now, bytes: done };
+}
+
+// Current throughput in bytes/second; 0 when unknown or stalled.
+function transferSpeed(t) {
+  if (!t._spd || !t._spdPrev) return 0;
+  const limit = Math.max(SPEED_STALE_MS, 3 * (t._spdDt || 0));
+  if (performance.now() - t._spdPrev.at > limit) return 0;
+  return t._spd;
+}
+
+// Whole-task average throughput (bytes finished since the task started).
+function transferElapsedMs(t) {
+  if (!t._startedAt) return 0;
+  return (t._endedAt || performance.now()) - t._startedAt;
+}
+
+function transferAvgSpeed(t) {
+  const ms = transferElapsedMs(t);
+  return ms > 0 && t.done > 0 ? (t.done * 1000) / ms : 0;
+}
+
+function formatSpeed(bytesPerSec) {
+  if (!(bytesPerSec > 0)) return '';
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s'];
+  let n = bytesPerSec;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
+}
+
+function formatDuration(ms) {
+  if (!(ms > 0)) return '';
+  const s = ms / 1000;
+  if (s < 1) return s.toFixed(1) + 's';
+  if (s < 60) return s.toFixed(0) + 's';
+  const m = Math.floor(s / 60);
+  const rest = Math.round(s % 60);
+  return `${m}m${String(rest).padStart(2, '0')}s`;
+}
+
+// The muted line under the progress bar: `上传 · 2.1 GB · 88.4 MB/s`.
+//
+// Split into two spans so a progress tick can patch plain `textContent`
+// instead of re-parsing HTML several times per second: the size moves only
+// when `total` is refined (folder downloads), the stats move constantly.
+function transferSubHead(t) {
+  const size = t.total > 0 ? ` · ${formatSize(t.total)}` : '';
+  return (t.kind === 'upload' ? '上传' : '下载') + size;
+}
+
+// ` · …` suffix with the live stats. Empty until they are meaningful, so an
+// active row never shows a placeholder or a stale number.
+function transferSubExtra(t) {
+  const parts = [];
+  if (t.status === 'done') {
+    const dur = formatDuration(transferElapsedMs(t));
+    const avg = formatSpeed(transferAvgSpeed(t));
+    if (dur) parts.push(`耗时 ${dur}`);
+    if (avg) parts.push(`平均 ${avg}`);
+  } else if (t.status === 'active' || t.status === 'cancelling') {
+    if (t.finalizing) {
+      parts.push('校验中');
+    } else {
+      const spd = formatSpeed(transferSpeed(t));
+      if (spd) parts.push(spd);
+    }
+  }
+  return parts.map(p => ' · ' + p).join('');
+}
+
+function transferSubHtml(t) {
+  const err = t.error ? ` · <span class="err">${escapeHtml(t.error)}</span>` : '';
+  return `<span class="transfer-sub-head">${escapeHtml(transferSubHead(t))}</span>`
+    + `<span class="transfer-speed">${escapeHtml(transferSubExtra(t))}</span>${err}`;
 }
 
 // ── Transfers: live adaptive-tuning readout ──
@@ -956,25 +1694,26 @@ function transferRowHtml(t) {
   const finalizing = t.status === 'active' && !!t.finalizing;
   const finished = done || t.status === 'error' || t.status === 'cancelled';
   const cancelling = t.status === 'cancelling';
+  const canRetry = (t.status === 'error' || t.status === 'cancelled') && typeof t.run === 'function';
+  const retryBtn = canRetry
+    ? `<button class="btn btn-sm" data-xfer-retry="${t.id}" title="重试" aria-label="重试">${iconSvg('refresh-cw')}</button>`
+    : '';
   const action = finished
-    ? `<button class="btn btn-sm" data-xfer-remove="${t.id}" title="移除">${iconSvg('x')}</button>`
+    ? `${retryBtn}<button class="btn btn-sm" data-xfer-remove="${t.id}" title="移除">${iconSvg('x')}</button>`
     : `<button class="btn btn-sm" data-xfer-cancel="${t.id}" title="取消"${cancelling ? ' disabled' : ''}>${iconSvg('x')}</button>`;
   const arrow = iconSvg(t.kind === 'upload' ? 'upload' : 'download');
-  const sub = t.kind === 'upload'
-    ? `上传 · ${formatSize(t.total)}`
-    : '下载';
   const pctVal = done ? 100 : (finalizing ? finalizingPct(t) : transferPct(t));
   return `
     <div class="transfer-row" data-xfer-id="${t.id}" data-sig="${transferRowSig(t)}">
       <div class="transfer-top">
         <span class="transfer-name" title="${escapeHtml(t.name)}">${arrow} ${escapeHtml(t.name)}</span>
         <span class="transfer-right">
-          <span class="transfer-pct">${done ? '100%' : pctVal + '%'} ${transferStatusLabel(t)}</span>
+          <span class="transfer-pct"><span class="transfer-pct-num">${done ? '100%' : pctVal + '%'}</span> <span class="transfer-status">${transferStatusLabel(t)}</span></span>
           ${action}
         </span>
       </div>
       <div class="progress-bar"><div class="progress-fill${finalizing ? ' finalizing' : ''}" style="width:${pctVal}%"></div></div>
-      <div class="transfer-sub">${sub}${t.error ? ` · <span class="err">${escapeHtml(t.error)}</span>` : ''}</div>
+      <div class="transfer-sub">${transferSubHtml(t)}</div>
     </div>`;
 }
 
@@ -985,8 +1724,25 @@ function transferRowSig(t) {
 }
 
 function wireTransferActions() {
+  document.querySelectorAll('#transfers-list [data-xfer-retry]').forEach(btn => {
+    btn.onclick = () => {
+      const t = transfers.find(x => x.id === parseInt(btn.dataset.xferRetry, 10));
+      if (!t || typeof t.run !== 'function') return;
+      clearTimeout(t._autoRemoveTimer);
+      clearTimeout(t._cancelTimer);
+      t._startedAt = performance.now();
+      t._endedAt = null;
+      t._spd = 0;
+      t._spdPrev = null;
+      t._spdDt = 0;
+      t.done = 0;
+      t.error = null;
+      t.finalizing = false;
+      t.run();
+    };
+  });
   document.querySelectorAll('#transfers-list [data-xfer-remove]').forEach(btn => {
-    btn.onclick = () => removeTransfer(parseInt(btn.dataset.xferRemove));
+    btn.onclick = () => removeTransfer(parseInt(btn.dataset.xferRemove), true);
   });
   document.querySelectorAll('#transfers-list [data-xfer-cancel]').forEach(btn => {
     btn.onclick = () => {
@@ -999,13 +1755,31 @@ function wireTransferActions() {
 function renderTransfers() {
   const panel = document.getElementById('transfers-panel');
   const list = document.getElementById('transfers-list');
+  const metaEl = document.getElementById('transfers-title-meta');
   if (!panel || !list) return;
   if (transfers.length === 0) {
-    panel.style.display = 'none';
+    panel.classList.remove('visible');
+    renderTransfers._rowIds = '';
+    if (metaEl) metaEl.textContent = '';
     return;
   }
-  panel.style.display = 'block';
+  panel.classList.add('visible');
+  if (metaEl) {
+    const active = transfers.filter(x => x.status === 'active' || x.status === 'cancelling');
+    if (active.length > 0) {
+      const sumPct = active.reduce((s, x) => s + (x.finalizing ? finalizingPct(x) : transferPct(x)), 0);
+      const avgPct = Math.round(sumPct / active.length);
+      metaEl.textContent = `· ${active.length} 进行中 ${avgPct}%`;
+    } else {
+      metaEl.textContent = `· ${transfers.length} 项`;
+    }
+  }
   renderTuningBar();
+
+  // Progress events stop during the finalize handshake (and can stall on a
+  // dead link), so a slow tick keeps the speed readout honest: it decays to
+  // blank instead of freezing on a number that is no longer true.
+  ensureSpeedTicker();
 
   // Rebuild the DOM only when the row SET changes (a transfer added or
   // removed). Progress updates then patch each row's numbers in place —
@@ -1028,15 +1802,38 @@ function renderTransfers() {
       wireTransferActions();
       return;
     }
-    // Same state: patch the moving numbers only.
+    // Same state: patch the moving numbers only (never overwrite statusEl
+    // HTML on progress ticks so `.spin` SVG animations don't reset).
     const done = t.status === 'done';
     const finalizing = t.status === 'active' && !!t.finalizing;
     const pctVal = done ? 100 : (finalizing ? finalizingPct(t) : transferPct(t));
-    const pctEl = row.querySelector('.transfer-pct');
-    if (pctEl) pctEl.innerHTML = `${done ? '100%' : pctVal + '%'} ${transferStatusLabel(t)}`;
+    const pctNumEl = row.querySelector('.transfer-pct-num');
+    if (pctNumEl) pctNumEl.textContent = done ? '100%' : pctVal + '%';
     const fillEl = row.querySelector('.progress-fill');
     if (fillEl) fillEl.style.width = pctVal + '%';
+    // Patch the muted metadata line in place: plain text writes, no HTML churn.
+    const headEl = row.querySelector('.transfer-sub-head');
+    if (headEl) headEl.textContent = transferSubHead(t);
+    const spdEl = row.querySelector('.transfer-speed');
+    if (spdEl) spdEl.textContent = transferSubExtra(t);
   });
+}
+
+// While anything is in flight, re-render once a second so the throughput
+// figure reflects reality even when no progress event arrives (stall or the
+// post-transfer finalize wait). Stops as soon as everything has settled.
+let speedTicker = null;
+function ensureSpeedTicker() {
+  if (speedTicker != null) return;
+  speedTicker = setInterval(() => {
+    const busy = transfers.some(x => x.status === 'active' || x.status === 'cancelling');
+    if (!busy) {
+      clearInterval(speedTicker);
+      speedTicker = null;
+      return;
+    }
+    renderTransfers();
+  }, 1000);
 }
 
 // User pressed the X on an active transfer.
@@ -1280,7 +2077,7 @@ async function runFileDownloadTask(t, path, name, token) {
       applyTransferProgress(t, ev);
     }, (id) => { t.engineId = id; });
     updateTransfer(t.id, { status: 'done', done, finalizing: false });
-    setTimeout(() => removeTransfer(t.id), 3000);
+    scheduleAutoRemoveTransfer(t.id);
   } catch (e) {
     finalizeTransferError(t, e);
   }
@@ -1326,77 +2123,342 @@ async function runFolderDownloadTask(t, path, name, token) {
       applyTransferProgress(t, ev);
     }, (id) => { t.engineId = id; });
     updateTransfer(t.id, { status: 'done', done: bytes, finalizing: false });
-    setTimeout(() => removeTransfer(t.id), 3000);
+    scheduleAutoRemoveTransfer(t.id);
   } catch (e) {
     finalizeTransferError(t, e);
   }
 }
 
-function showRenameModal(file) {
+function showRenameModal(file, onDone = null) {
+  const name = String(file.name || '');
+  const lastDot = !file.isDir ? name.lastIndexOf('.') : -1;
   showModal('重命名', `
-    <label>为 "${escapeHtml(file.name)}" 输入新名称:</label>
-    <input type="text" id="rename-input" value="${escapeHtml(file.name)}">
+    <label>为 "${escapeHtml(name)}" 输入新名称:</label>
+    <input type="text" id="rename-input" value="${escapeHtml(name)}">
   `, async () => {
-    const newName = document.getElementById('rename-input').value.trim();
-    if (!newName || newName === file.name) return;
+    const input = document.getElementById('rename-input');
+    const newName = input.value.trim();
+    if (!newName) {
+      showModalInputError(input, '名称不能为空');
+      return;
+    }
+    if (newName === name) {
+      hideModal();
+      return;
+    }
     try {
       await API.renameFile(file.path, newName);
       hideModal();
       showToast('已重命名', 'success');
-      loadFiles(currentPath);
+      if (typeof onDone === 'function') {
+        const parent = String(file.path || '').split('/').slice(0, -1).join('/');
+        const newPath = parent ? parent + '/' + newName : newName;
+        onDone(newPath, newName);
+      } else {
+        loadFiles(currentPath);
+      }
     } catch (e) {
       showToast('重命名失败: ' + e.message, 'error');
     }
+  }, { selectEnd: lastDot > 0 ? lastDot : undefined });
+}
+
+function computeMovable(items, destDir) {
+  const normalizedDest = String(destDir || '').replace(/^\/+|\/+$/g, '');
+  return (items || []).filter(it => {
+    const destPath = (normalizedDest ? normalizedDest + '/' : '') + it.name;
+    if (destPath === it.path) return false;
+    if (it.isDir) {
+      if (it.path === normalizedDest) return false;
+      if (normalizedDest.startsWith(it.path + '/')) return false;
+    }
+    return true;
   });
 }
 
-function showMoveModal(file) {
-  // The destination is entered in the current path space (virtual for
-  // non-admins, real for admins); the server resolves it to a real path.
-  const placeholder = currentPath ? currentPath + '/' : '/';
-  showModal('移动', `
-    <label>移动 "${escapeHtml(file.name)}" 到:</label>
-    <input type="text" id="move-input" placeholder="/path/to/destination" value="${escapeHtml(placeholder)}">
-  `, async () => {
-    const destDir = document.getElementById('move-input').value.trim().replace(/\/$/, '');
-    if (!destDir) return;
-    const destPath = destDir + '/' + file.name;
-    try {
-      await API.moveFile(file.path, destPath);
+function showDirectoryPickerModal(opts = {}) {
+  const {
+    title = '选择目录',
+    initialPath = '',
+    okText = '确定',
+    requireWritable = false,
+    allowRoot = true,
+    excludePaths = [],
+    checkMovable = null,
+    onConfirm = null,
+  } = opts;
+
+  let pickerPath = String(initialPath || '').replace(/^\/+|\/+$/g, '');
+  let pickerWritable = false;
+  let pickerSeq = 0;
+  let mkdirOpen = false;
+  const excluded = (excludePaths || []).map(p => String(p || '').replace(/^\/+|\/+$/g, '')).filter(Boolean);
+
+  const isExcluded = (p) => excluded.some(ex => p === ex || p.startsWith(ex + '/'));
+
+  const bodyHtml = `
+    <div class="dir-picker">
+      <div class="dir-picker-nav" id="dp-nav"></div>
+      <div class="dir-picker-mkdir-wrap" id="dp-mkdir-wrap" style="display:none">
+        <button type="button" class="btn btn-sm" id="dp-mkdir-toggle">${iconSvg('folder-plus')}<span>新建文件夹</span></button>
+        <div class="dir-picker-mkdir" id="dp-mkdir-form" style="display:none">
+          <input type="text" id="dp-mkdir-input" placeholder="新文件夹名称" autocomplete="off">
+          <button type="button" class="btn btn-sm btn-primary" id="dp-mkdir-ok">创建</button>
+          <button type="button" class="btn btn-sm" id="dp-mkdir-cancel">取消</button>
+        </div>
+      </div>
+      <div class="dir-picker-list" id="dp-list">
+        <div class="dir-picker-empty">${iconSvg('refresh-cw', 'spin')} 加载中...</div>
+      </div>
+      <div class="dir-picker-status" id="dp-status"></div>
+    </div>`;
+
+  showModal(title, bodyHtml, async () => {
+    if (!allowRoot && !pickerPath) return;
+    if (requireWritable && !pickerWritable) return;
+    if (typeof checkMovable === 'function' && !checkMovable(pickerPath)) return;
+    if (typeof onConfirm === 'function') {
+      await onConfirm(pickerPath);
+    } else {
       hideModal();
-      showToast('已移动', 'success');
-      loadFiles(currentPath);
+    }
+  }, { okText });
+
+  const navEl = document.getElementById('dp-nav');
+  const listEl = document.getElementById('dp-list');
+  const statusEl = document.getElementById('dp-status');
+  const mkdirWrap = document.getElementById('dp-mkdir-wrap');
+  const mkdirToggle = document.getElementById('dp-mkdir-toggle');
+  const mkdirForm = document.getElementById('dp-mkdir-form');
+  const mkdirInput = document.getElementById('dp-mkdir-input');
+  const mkdirOk = document.getElementById('dp-mkdir-ok');
+  const mkdirCancel = document.getElementById('dp-mkdir-cancel');
+  const okBtn = document.getElementById('modal-ok');
+
+  if (okBtn) okBtn.disabled = true;
+
+  const setMkdirVisible = (show) => {
+    mkdirOpen = show;
+    if (mkdirForm) mkdirForm.style.display = show ? 'flex' : 'none';
+    if (mkdirToggle) mkdirToggle.style.display = show ? 'none' : '';
+    if (show && mkdirInput) {
+      mkdirInput.value = '';
+      setTimeout(() => mkdirInput.focus(), 20);
+    }
+  };
+
+  const renderNav = () => {
+    if (!navEl) return;
+    const parts = pickerPath.split('/').filter(Boolean);
+    let html = `<button type="button" class="dp-crumb" data-dp-path="">${iconSvg('home')} 主页</button>`;
+    if (parts.length > 0) html += '<span class="sep">/</span>';
+    let cum = '';
+    parts.forEach((p, i) => {
+      cum += (i > 0 ? '/' : '') + p;
+      if (i === parts.length - 1) {
+        html += `<span class="dp-crumb-cur">${escapeHtml(p)}</span>`;
+      } else {
+        html += `<button type="button" class="dp-crumb" data-dp-path="${escapeHtml(cum)}">${escapeHtml(p)}</button><span class="sep">/</span>`;
+      }
+    });
+    navEl.innerHTML = html;
+    navEl.querySelectorAll('[data-dp-path]').forEach(btn => {
+      btn.addEventListener('click', () => loadDir(btn.dataset.dpPath || ''));
+    });
+  };
+
+  const updateStatus = () => {
+    let blocked = false;
+    let msg = '';
+    let cls = 'dir-picker-status';
+    if (!allowRoot && !pickerPath) {
+      blocked = true;
+      msg = '请选择一个子目录';
+      cls += ' warn';
+    } else if (requireWritable && !pickerWritable) {
+      blocked = true;
+      msg = '只读目录，请选择其他位置';
+      cls += ' warn';
+    } else if (typeof checkMovable === 'function' && !checkMovable(pickerPath)) {
+      blocked = true;
+      msg = '选中项已在此目录中';
+      cls += ' warn';
+    } else if (pickerWritable) {
+      msg = `目标目录可写 · ${pickerPath ? '/' + pickerPath : '/'}`;
+      cls += ' ok';
+    } else {
+      msg = `当前选择 · ${pickerPath ? '/' + pickerPath : '/'}`;
+    }
+    if (statusEl) {
+      statusEl.className = cls;
+      statusEl.textContent = msg;
+    }
+    if (okBtn) okBtn.disabled = blocked;
+  };
+
+  const loadDir = async (target) => {
+    const seq = ++pickerSeq;
+    pickerPath = String(target || '').replace(/^\/+|\/+$/g, '');
+    setMkdirVisible(false);
+    renderNav();
+    if (listEl) listEl.innerHTML = `<div class="dir-picker-empty">${iconSvg('refresh-cw', 'spin')} 加载中...</div>`;
+    if (okBtn) okBtn.disabled = true;
+    try {
+      const data = await API.listFiles(pickerPath);
+      if (seq !== pickerSeq || !isModalOpen()) return;
+      pickerWritable = !!data.writable;
+      const canCreate = !SHARE && (pickerWritable || !!(currentUser && currentUser.is_admin && !data.is_share_root));
+      if (mkdirWrap) mkdirWrap.style.display = canCreate ? 'flex' : 'none';
+
+      const dirs = (data.entries || [])
+        .filter(e => e.is_dir && !isExcluded(e.path))
+        .sort((a, b) => compareEntries(a, b, 'name', 'asc'));
+
+      let html = '';
+      if (pickerPath) {
+        const parent = pickerPath.split('/').slice(0, -1).join('/');
+        html += `<button type="button" class="dir-picker-item dp-up" data-dp-go="${escapeHtml(parent)}">${iconSvg('corner-up-left')}<span>..（返回上级）</span></button>`;
+      }
+      dirs.forEach(d => {
+        html += `<button type="button" class="dir-picker-item" data-dp-go="${escapeHtml(d.path)}">${iconSvg('folder')}<span>${escapeHtml(d.name)}</span>${iconSvg('chevron-right', 'dp-arrow')}</button>`;
+      });
+      if (!html) {
+        html = '<div class="dir-picker-empty">此目录下没有子文件夹</div>';
+      } else if (dirs.length === 0 && pickerPath) {
+        html += '<div class="dir-picker-empty">没有更多子文件夹</div>';
+      }
+      if (listEl) {
+        listEl.innerHTML = html;
+        listEl.querySelectorAll('[data-dp-go]').forEach(btn => {
+          btn.addEventListener('click', () => loadDir(btn.dataset.dpGo || ''));
+        });
+      }
+      updateStatus();
     } catch (e) {
-      showToast('移动失败: ' + e.message, 'error');
+      if (seq !== pickerSeq || !isModalOpen()) return;
+      pickerWritable = false;
+      if (mkdirWrap) mkdirWrap.style.display = 'none';
+      if (listEl) listEl.innerHTML = `<div class="dir-picker-empty dir-picker-err">${iconSvg('alert-circle')} ${escapeHtml(e.message)}</div>`;
+      if (statusEl) {
+        statusEl.className = 'dir-picker-status warn';
+        statusEl.textContent = '无法读取该目录';
+      }
+      if (okBtn) okBtn.disabled = true;
+    }
+  };
+
+  const doQuickMkdir = async () => {
+    if (!mkdirInput) return;
+    const name = mkdirInput.value.trim();
+    if (!name) {
+      showModalInputError(mkdirInput, '文件夹名称不能为空');
+      return;
+    }
+    if (mkdirOk) mkdirOk.disabled = true;
+    try {
+      await API.mkdir(pickerPath, name);
+      showToast('文件夹已创建', 'success');
+      setMkdirVisible(false);
+      await loadDir(pickerPath);
+    } catch (e) {
+      showToast('创建文件夹失败: ' + e.message, 'error');
+    } finally {
+      if (mkdirOk) mkdirOk.disabled = false;
+    }
+  };
+
+  mkdirToggle?.addEventListener('click', () => setMkdirVisible(true));
+  mkdirCancel?.addEventListener('click', () => setMkdirVisible(false));
+  mkdirOk?.addEventListener('click', doQuickMkdir);
+  mkdirInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      doQuickMkdir();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setMkdirVisible(false);
     }
   });
+
+  loadDir(pickerPath);
 }
 
-function showDeleteConfirm(file) {
+function showMoveModal(target, onDone = null) {
+  const items = Array.isArray(target) ? target.filter(Boolean) : (target ? [target] : []);
+  if (!items.length) return;
+  const title = items.length > 1 ? `移动 ${items.length} 项` : `移动 "${items[0].name}"`;
+  const excludePaths = items.filter(it => it.isDir).map(it => it.path);
+  showDirectoryPickerModal({
+    title,
+    initialPath: currentPath,
+    okText: '移动到此处',
+    requireWritable: true,
+    allowRoot: true,
+    excludePaths,
+    checkMovable: (destDir) => computeMovable(items, destDir).length > 0,
+    onConfirm: async (destDir) => {
+      const movable = computeMovable(items, destDir);
+      if (!movable.length) return;
+      let failed = 0;
+      let moved = 0;
+      for (const it of movable) {
+        const destPath = (destDir ? destDir + '/' : '') + it.name;
+        try {
+          await API.moveFile(it.path, destPath);
+          moved++;
+        } catch (e) {
+          failed++;
+        }
+      }
+      clearSelection();
+      hideModal();
+      if (typeof onDone === 'function') {
+        onDone(destDir, moved, failed);
+      } else {
+        loadFiles(currentPath);
+      }
+      if (failed) showToast(`${failed} 项移动失败`, 'error');
+      else showToast(`已移动 ${moved} 项`, 'success');
+    },
+  });
+}
+
+function showDeleteConfirm(file, onDone = null) {
+  const trash = isTrashEnabled();
+  const warnMsg = trash
+    ? (file.isDir ? '该文件夹及其所有内容将移入回收站，可由管理员恢复。' : '将移入回收站，可由管理员恢复。')
+    : (file.isDir ? '该文件夹及其所有内容将永久删除且不可恢复！' : '将永久删除且不可恢复！');
   showModal('删除', `
     <p class="confirm-msg">确定要删除 "${escapeHtml(file.name)}" 吗？</p>
-    ${file.isDir ? '<p class="confirm-warn">这将删除整个文件夹及其所有内容！</p>' : ''}
+    <p class="${trash ? 'confirm-note' : 'confirm-warn'}">${warnMsg}</p>
   `, async () => {
     try {
       await API.deleteFile(file.path);
       hideModal();
-      showToast('已删除', 'success');
-      loadFiles(currentPath);
+      showToast(trash ? '已移入回收站' : '已删除', 'success');
+      if (typeof onDone === 'function') onDone();
+      else loadFiles(currentPath);
     } catch (e) {
       showToast('删除失败: ' + e.message, 'error');
     }
   }, { okText: '删除', danger: true });
 }
 
-// ── New folder ──
+// ── New folder / file ──
 
 function showMkdirModal() {
   showModal('新建文件夹', `
     <label>文件夹名称:</label>
     <input type="text" id="mkdir-input" placeholder="新文件夹">
   `, async () => {
-    const name = document.getElementById('mkdir-input').value.trim();
-    if (!name) return;
+    const input = document.getElementById('mkdir-input');
+    const name = input.value.trim();
+    if (!name) {
+      showModalInputError(input, '文件夹名称不能为空');
+      return;
+    }
     try {
       await API.mkdir(currentPath, name);
       hideModal();
@@ -1408,6 +2470,41 @@ function showMkdirModal() {
   });
 }
 
+function showNewFileModal() {
+  showModal('新建文本文件', `
+    <label>文件名称:</label>
+    <input type="text" id="new-file-input" placeholder="notes.md" autocomplete="off">
+    <label class="modal-checkbox">
+      <input type="checkbox" id="new-file-edit" checked>
+      <span>创建后立即在线编辑</span>
+    </label>
+  `, async () => {
+    const input = document.getElementById('new-file-input');
+    const name = input ? input.value.trim() : '';
+    const autoEdit = !!document.getElementById('new-file-edit')?.checked;
+    if (!name) {
+      showModalInputError(input, '文件名不能为空');
+      return;
+    }
+    try {
+      const res = await API.createFile(currentPath, name, '');
+      hideModal();
+      showToast('文件已创建', 'success');
+      if (autoEdit) {
+        openFileDetail({ path: res.path, name: res.name }, false, { autoEdit: true });
+      } else {
+        loadFiles(currentPath);
+      }
+    } catch (e) {
+      if (e && (e.status === 409 || e.status === 400)) {
+        showModalInputError(input, e.message);
+      } else {
+        showToast('创建文件失败: ' + e.message, 'error');
+      }
+    }
+  }, { okText: '创建' });
+}
+
 // ── Drag and drop ──
 
 function setupDragDrop() {
@@ -1417,9 +2514,9 @@ function setupDragDrop() {
   document.addEventListener('dragenter', (e) => {
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
     e.preventDefault();
-    if (!currentWritable) return;
+    if (!currentWritable || currentView === 'file') return;
     externalDragDepth++;
-    overlay.style.display = 'flex';
+    overlay.classList.add('visible');
   });
 
   document.addEventListener('dragover', (e) => {
@@ -1431,7 +2528,7 @@ function setupDragDrop() {
     if (externalDragDepth > 0) externalDragDepth--;
     if (externalDragDepth === 0 || e.relatedTarget === null) {
       externalDragDepth = 0;
-      overlay.style.display = 'none';
+      overlay.classList.remove('visible');
     }
   });
 
@@ -1439,7 +2536,8 @@ function setupDragDrop() {
     externalDragDepth = 0;
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
     e.preventDefault();
-    overlay.style.display = 'none';
+    overlay.classList.remove('visible');
+    if (!currentWritable || currentView === 'file') return;
     const dt = e.dataTransfer;
     if (dt && (dt.files.length || (dt.items && dt.items.length))) {
       collectDropItems(dt).then(handleUpload);
@@ -1512,47 +2610,17 @@ async function traverseEntry(entry, base, out) {
 // carry `Files` in dataTransfer.types and are left to the upload handler.
 //
 // UX rules:
-// - A drag is only armed after HOLDING the row for DRAG_HOLD_MS (plain
-//   press-drag does nothing), so clicks and scroll-drags stay unaffected.
+// - On desktop, rows are directly draggable when writable (pointerdown on
+//   action buttons or checkboxes blocks accidental drag initiation); on touch,
+//   a long-press lifts the row to drag (or opens the context menu if read-only).
 // - A folder cannot be dropped onto itself or any of its own subfolders
 //   (isValidDropTargetDir), and hovering a valid folder for AUTO_ENTER_MS
 //   auto-navigates into it.
 
 let dragSource = null; // { path, name, isDir } of the row currently being dragged
-
-// ── Hold-to-drag ──
-// Rows are NOT draggable by default. A mousedown starts a DRAG_HOLD_MS timer;
-// if the pointer stays still until it fires, the row is armed (draggable=true)
-// and the drag can begin. Moving before the timer or releasing cancels the
-// arm, so quick clicks and scrolls work normally.
-const DRAG_HOLD_MS = 350;
-const DRAG_HOLD_TOLERANCE = 6; // px of pointer travel that cancels the arm
-let holdTimer = null;
-let holdRow = null;
-let holdStartX = 0;
-let holdStartY = 0;
-
-function armDragHold(row, e) {
-  cancelDragHold();
-  holdRow = row;
-  holdStartX = e.clientX;
-  holdStartY = e.clientY;
-  holdTimer = setTimeout(() => {
-    holdTimer = null;
-    if (holdRow && document.contains(holdRow)) {
-      holdRow.setAttribute('draggable', 'true'); // armed: next move starts the drag
-    }
-  }, DRAG_HOLD_MS);
-}
-
-function cancelDragHold() {
-  clearTimeout(holdTimer);
-  holdTimer = null;
-  if (holdRow) {
-    holdRow.removeAttribute('draggable');
-    holdRow = null;
-  }
-}
+let dragPayload = [];  // snapshot of entries being moved
+let touchGhostEl = null;
+let dragBlockedByControl = false;
 
 // True while the pointer is over a move drop target, used to skip clearing
 // the highlight when dragleave fires between children inside the list.
@@ -1568,6 +2636,7 @@ function clearAutoEnter() {
   clearTimeout(autoEnterTimer);
   autoEnterTimer = null;
   hoverDirPath = null;
+  document.querySelectorAll('.drop-entering').forEach(el => el.classList.remove('drop-entering'));
 }
 
 function isInternalMove(e) {
@@ -1580,29 +2649,17 @@ function isInternalMove(e) {
   return true;
 }
 
-// The entries carried by the current drag: the dragged row itself, or —
-// when it belongs to the active multi-selection — EVERY selected entry.
+// The entries carried by the current drag: snapshot from dragstart/touch lift.
 function draggedItems() {
-  if (!dragSource) return [];
-  if (selectedPaths.has(dragSource.path) && selectedPaths.size > 1) {
-    return [...selectedPaths.values()];
-  }
-  return [dragSource];
+  if (dragPayload.length) return dragPayload;
+  return dragSource ? [dragSource] : [];
 }
 
 // Which of the dragged items may legally move into `destDir`: not a no-op
 // (same location), and a folder never into itself or its own subfolder.
 // Invalid ones are skipped at drop time instead of blocking the whole move.
 function movableItems(destDir) {
-  return draggedItems().filter(it => {
-    const destPath = (destDir ? destDir + '/' : '') + it.name;
-    if (destPath === it.path) return false;
-    if (it.isDir) {
-      if (it.path === destDir) return false;
-      if (destDir.startsWith(it.path + '/')) return false;
-    }
-    return true;
-  });
+  return computeMovable(draggedItems(), destDir);
 }
 
 // Whether `destDir` accepts the current drag (at least one movable item).
@@ -1617,6 +2674,8 @@ function clearDropTargets() {
   if (list) list.classList.remove('drop-current');
   document.querySelectorAll('.file-row.drop-target, #path-nav a.drop-target')
     .forEach(el => el.classList.remove('drop-target'));
+  document.querySelectorAll('.drop-entering')
+    .forEach(el => el.classList.remove('drop-entering'));
 }
 
 // Resolve the drop target under a client point (shared by the mouse dragover
@@ -1650,12 +2709,14 @@ function dropTargetFromPoint(x, y) {
 // Highlight the current drop target (folder row / breadcrumb link, or the
 // blank area of the current directory).
 function applyTargetHighlight(t) {
-  clearDropTargets();
+  const list = document.getElementById('file-list');
+  if (list) list.classList.remove('drop-current');
+  document.querySelectorAll('.file-row.drop-target, #path-nav a.drop-target')
+    .forEach(el => el.classList.remove('drop-target'));
   if (!t) return;
   if (t.kind === 'dir' && t.el) {
     t.el.classList.add('drop-target');
-  } else if (t.kind === 'current') {
-    const list = document.getElementById('file-list');
+  } else if (t.kind === 'current' && movableItems(currentPath).length > 0) {
     if (list) list.classList.add('drop-current');
   }
 }
@@ -1664,10 +2725,10 @@ function applyTargetHighlight(t) {
 // AUTO_ENTER_MS navigates into it. Passing null cancels any pending timer.
 function armAutoEnter(path, el) {
   if (path === hoverDirPath) return;
+  clearAutoEnter();
   hoverDirPath = path;
-  clearTimeout(autoEnterTimer);
-  autoEnterTimer = null;
-  if (!path) return;
+  if (!path || !el) return;
+  el.classList.add('drop-entering');
   autoEnterTimer = setTimeout(() => {
     autoEnterTimer = null;
     if (dragSource && hoverDirPath === path && el && document.body.contains(el)) {
@@ -1680,17 +2741,6 @@ function armAutoEnter(path, el) {
 function setupMoveDragDrop() {
   const el = document.getElementById('file-list');
   if (!el) return;
-
-  // Hold-to-drag cancellation: moving during the hold, or releasing, cancels.
-  document.addEventListener('mousemove', (e) => {
-    if (holdRow && holdTimer) {
-      if (Math.abs(e.clientX - holdStartX) > DRAG_HOLD_TOLERANCE ||
-          Math.abs(e.clientY - holdStartY) > DRAG_HOLD_TOLERANCE) {
-        cancelDragHold();
-      }
-    }
-  });
-  document.addEventListener('mouseup', () => cancelDragHold());
 
   // Shared dragover: resolve the target under the pointer, highlight it and
   // auto-enter folders when hovered. Used by the file list AND the breadcrumb.
@@ -1770,17 +2820,11 @@ function setupMoveDragDrop() {
 }
 
 async function performMove(destDir) {
-  // Dropping on the blank area of the current directory is a valid release
-  // target, but it is a no-op for the same folder. Ignore it cleanly instead
-  // of issuing a useless move request or failing the drag interaction.
-  if (destDir === currentPath) {
-    dragSource = null;
-    clearDropTargets();
-    clearAutoEnter();
-    return;
-  }
   const items = movableItems(destDir);
   dragSource = null;
+  dragPayload = [];
+  clearDropTargets();
+  clearAutoEnter();
   if (!items.length) return;
   let failed = 0;
   for (const it of items) {
@@ -1811,25 +2855,54 @@ async function performMove(destDir) {
 // The view is addressable via `#file/<encoded path>`, so browser back/forward
 // and deep links work exactly like directory navigation.
 
-async function openFileDetail(file, fromHash = false) {
+async function openFileDetail(file, fromHash = false, opts = {}) {
   const seq = ++navSeq;
   const path = file.path;
   if (!fromHash) setHashForFile(path);
   // The listing context becomes the file's parent directory: 返回 reloads it.
+  if (currentView === 'list' && listRenderedPath !== null) {
+    scrollPositions.set(listRenderedPath, window.scrollY);
+  }
   currentPath = path.split('/').slice(0, -1).join('/');
+  currentView = 'file';
+  currentFilePath = path;
+  editorDirty = false;
+  updateToolbar();
   // Any multi-selection belonged to the listing we just left.
   clearSelection();
   const summaryEl = document.getElementById('list-summary');
   if (summaryEl) summaryEl.textContent = '';
   const el = document.getElementById('file-list');
-  setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+  // Stop any running media stream immediately before fetching the next file.
+  teardownMediaPreviews(el);
+  const refreshBtn = document.getElementById('btn-refresh');
+  if (refreshBtn) refreshBtn.classList.add('is-spinning');
+  const hasContent = !!el.querySelector('.file-row, .empty, .file-view');
+  let loadingTimer = null;
+  if (hasContent) {
+    el.classList.add('is-loading');
+    loadingTimer = setTimeout(() => {
+      if (seq === navSeq) {
+        setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+      }
+    }, 180);
+  } else {
+    setFileListHtml(el, `<div class="loading">${iconSvg('refresh-cw', 'spin')}<span>加载中...</span></div>`);
+  }
+  const finishLoading = () => {
+    if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
+    el.classList.remove('is-loading');
+    if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+  };
   updateFileNav(path);
   let detail;
   try {
     detail = await API.getFileDetail(path);
     if (seq !== navSeq) return;
+    finishLoading();
   } catch (e) {
     if (seq !== navSeq) return;
+    finishLoading();
     setFileListHtml(el, `
       <div class="file-view">
         <div class="file-view-head">
@@ -1839,10 +2912,13 @@ async function openFileDetail(file, fromHash = false) {
         <div class="file-detail-empty">${iconSvg('alert-circle')}<span>${escapeHtml(e.message)}</span></div>
       </div>`);
     const back = document.getElementById('fv-back');
-    if (back) back.onclick = () => navigate(currentPath);
+    if (back) back.onclick = () => navigate(currentPath, { restoreScroll: true });
     return;
   }
   renderFileDetail(detail);
+  if (opts.autoEdit && detail.is_text && detail.content != null && detail.writable) {
+    enterTextEditMode(detail);
+  }
 }
 
 // Breadcrumb for the file page: ancestor directories link back into the
@@ -1878,7 +2954,13 @@ function previewHtmlFor(detail) {
   const src = escapeHtml(API.rawUrl(detail.path));
 
   if (detail.is_text && detail.content != null) {
-    return `<pre class="text-preview">${escapeHtml(detail.content)}</pre>`;
+    const lineCount = detail.content.length === 0 ? 0 : detail.content.split(/\r\n|\r|\n/).length;
+    return `
+      <div class="text-preview-bar">
+        <span class="text-preview-info">${lineCount} 行 · ${formatSize(detail.size)}</span>
+        <button type="button" class="btn btn-sm" id="detail-copy-text">${iconSvg('copy')}<span>复制全文</span></button>
+      </div>
+      <pre class="text-preview">${escapeHtml(detail.content)}</pre>`;
   }
   if (detail.is_text && detail.truncated) {
     return `<div class="file-detail-empty">${iconSvg('file-text')} 文本文件过大 — 请下载后查看</div>`;
@@ -1896,6 +2978,7 @@ function previewHtmlFor(detail) {
 }
 
 function renderFileDetail(detail) {
+  editorDirty = false;
   const el = document.getElementById('file-list');
   const meta = `
     <div class="file-detail-meta">
@@ -1905,11 +2988,24 @@ function renderFileDetail(detail) {
       <div class="meta-row"><span class="meta-label">路径</span><span class="meta-path" title="${escapeHtml(detail.path)}">${escapeHtml(detail.path)}</span></div>
     </div>`;
 
+  const siblings = getSortedFileSiblings();
+  const sibIdx = siblings.findIndex(s => s.path === detail.path);
+  const sibNavHtml = (siblings.length > 1 && sibIdx >= 0) ? `
+    <div class="file-view-nav">
+      <button class="btn btn-sm btn-icon" id="fv-prev" title="上一个文件 (←)" aria-label="上一个文件"${sibIdx === 0 ? ' disabled' : ''}>${iconSvg('chevron-left')}</button>
+      <span class="file-view-pos">${sibIdx + 1} / ${siblings.length}</span>
+      <button class="btn btn-sm btn-icon" id="fv-next" title="下一个文件 (→)" aria-label="下一个文件"${sibIdx === siblings.length - 1 ? ' disabled' : ''}>${iconSvg('chevron-right')}</button>
+    </div>` : '';
+
   const editable = detail.is_text && detail.content != null && detail.writable;
+  const canManage = !SHARE && !!detail.writable;
   const actions = `
     <div class="file-detail-actions">
       <button class="btn" id="detail-download">${iconSvg('download')} 下载</button>
       ${SHARE ? '' : `<button class="btn" id="detail-share">${iconSvg('share-2')} 分享</button>`}
+      ${canManage ? `<button class="btn" id="detail-rename">${iconSvg('edit-2')} 重命名</button>` : ''}
+      ${canManage ? `<button class="btn" id="detail-move">${iconSvg('corner-up-right')} 移动</button>` : ''}
+      ${canManage ? `<button class="btn btn-danger" id="detail-delete">${iconSvg('trash-2')} 删除</button>` : ''}
       ${editable ? `<button class="btn btn-primary" id="detail-edit">${iconSvg('pen-tool')} 在线编辑</button>` : ''}
     </div>`;
 
@@ -1918,15 +3014,69 @@ function renderFileDetail(detail) {
       <div class="file-view-head">
         <button class="btn btn-sm" id="fv-back">${iconSvg('corner-up-left')} 返回</button>
         <span class="file-view-title">${fileIcon(detail.name)} ${escapeHtml(detail.name)}</span>
+        ${sibNavHtml}
       </div>
       <div class="file-detail">${meta}<div class="file-detail-preview">${previewHtmlFor(detail)}</div>${actions}</div>
     </div>`);
 
-  document.getElementById('fv-back').onclick = () => navigate(currentPath);
+  document.getElementById('fv-back').onclick = () => navigate(currentPath, { restoreScroll: true });
+  const prevBtn = document.getElementById('fv-prev');
+  if (prevBtn) prevBtn.onclick = () => navigateSiblingFile(-1);
+  const nextBtn = document.getElementById('fv-next');
+  if (nextBtn) nextBtn.onclick = () => navigateSiblingFile(1);
+
+  const copyTextBtn = document.getElementById('detail-copy-text');
+  if (copyTextBtn) {
+    copyTextBtn.onclick = () => copyText(detail.content, copyTextBtn, '已复制全文');
+  }
+
+  const previewImg = el.querySelector('.media-preview img');
+  if (previewImg) {
+    const appendMeta = () => {
+      if (!previewImg.naturalWidth) return;
+      const box = previewImg.closest('.media-preview');
+      if (!box || box.querySelector('.media-meta')) return;
+      const cap = document.createElement('div');
+      cap.className = 'media-meta';
+      cap.textContent = `${previewImg.naturalWidth} × ${previewImg.naturalHeight} px · 点击切换原始尺寸`;
+      box.appendChild(cap);
+    };
+    if (previewImg.complete) {
+      previewImg.classList.add('loaded');
+      appendMeta();
+    } else {
+      const markLoaded = () => {
+        previewImg.classList.add('loaded');
+        appendMeta();
+      };
+      previewImg.addEventListener('load', markLoaded, { once: true });
+      previewImg.addEventListener('error', () => previewImg.classList.add('loaded'), { once: true });
+    }
+    previewImg.addEventListener('click', () => previewImg.classList.toggle('zoomed'));
+  }
+
   document.getElementById('detail-download').onclick = () => downloadFile(detail.path, detail.name, detail.size);
   const shareBtn = document.getElementById('detail-share');
   if (shareBtn) shareBtn.onclick = () =>
     showShareModal([{ path: detail.path, name: detail.name, isDir: false }]);
+  const renameBtn = document.getElementById('detail-rename');
+  if (renameBtn) renameBtn.onclick = () => confirmLeaveDirtyEditor(() => {
+    showRenameModal({ path: detail.path, name: detail.name, isDir: false }, (newPath, newName) => {
+      openFileDetail({ path: newPath, name: newName });
+    });
+  });
+  const moveBtn = document.getElementById('detail-move');
+  if (moveBtn) moveBtn.onclick = () => confirmLeaveDirtyEditor(() => {
+    showMoveModal([{ path: detail.path, name: detail.name, isDir: false }], () => {
+      navigate(currentPath);
+    });
+  });
+  const deleteBtn = document.getElementById('detail-delete');
+  if (deleteBtn) deleteBtn.onclick = () => confirmLeaveDirtyEditor(() => {
+    showDeleteConfirm({ path: detail.path, name: detail.name, isDir: false }, () => {
+      navigate(currentPath);
+    });
+  });
   const editBtn = document.getElementById('detail-edit');
   if (editBtn) editBtn.onclick = () => enterTextEditMode(detail);
 }
@@ -1949,45 +3099,81 @@ function enterTextEditMode(detail) {
   const ta = document.getElementById('text-editor');
   const statusEl = document.getElementById('editor-status');
   ta.value = detail.content;
-  ta.addEventListener('input', () => {
+  editorDirty = false;
+
+  const syncEditorStatus = () => {
+    editorDirty = ta.value !== detail.content;
     if (statusEl) {
-      statusEl.textContent = ta.value !== detail.content ? '• 未保存 (Ctrl+S)' : 'Ctrl+S 保存';
+      statusEl.textContent = editorDirty ? '• 未保存 (Ctrl+S)' : 'Ctrl+S 保存';
+      statusEl.classList.toggle('dirty', editorDirty);
+      statusEl.classList.remove('saved');
     }
-  });
+  };
+
+  ta.addEventListener('input', syncEditorStatus);
   ta.addEventListener('keydown', (e) => {
     // Ctrl/Cmd+S saves without leaving the editor.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      save();
+      save({ stay: true });
       return;
     }
-    // Tab inserts spaces instead of moving focus.
+    // Tab indents 2 spaces; Shift+Tab removes up to 2 leading spaces on the current line.
     if (e.key === 'Tab') {
       e.preventDefault();
       const s = ta.selectionStart, t = ta.selectionEnd;
-      ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(t);
-      ta.selectionStart = ta.selectionEnd = s + 2;
+      if (e.shiftKey) {
+        const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
+        const linePrefix = ta.value.slice(lineStart, lineStart + 2);
+        const remove = linePrefix.startsWith('  ') ? 2 : (linePrefix.startsWith(' ') ? 1 : 0);
+        if (remove > 0) {
+          ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + remove);
+          ta.selectionStart = Math.max(lineStart, s - remove);
+          ta.selectionEnd = Math.max(lineStart, t - remove);
+          syncEditorStatus();
+        }
+      } else {
+        ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(t);
+        ta.selectionStart = ta.selectionEnd = s + 2;
+        syncEditorStatus();
+      }
     }
   });
   ta.focus();
 
-  document.getElementById('edit-cancel').onclick = () => renderFileDetail(detail);
-  document.getElementById('edit-save').onclick = save;
+  document.getElementById('edit-cancel').onclick = () =>
+    confirmLeaveDirtyEditor(() => renderFileDetail(detail));
+  document.getElementById('edit-save').onclick = () => save({ stay: false });
 
-  async function save() {
+  async function save(opts = { stay: false }) {
     const btn = document.getElementById('edit-save');
-    btn.disabled = true;
-    btn.textContent = '保存中...';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+    }
     try {
       await API.saveFileContent(detail.path, ta.value);
       detail.content = ta.value;
+      editorDirty = false;
       showToast('已保存', 'success');
-      // Re-render the file page (the listing refreshes when the user goes
-      // back — loadFiles would replace this page with the listing).
-      renderFileDetail(detail);
+      if (opts.stay) {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = `${iconSvg('check')}<span>保存</span>`;
+        }
+        if (statusEl) {
+          statusEl.textContent = '✓ 已保存';
+          statusEl.classList.remove('dirty');
+          statusEl.classList.add('saved');
+        }
+      } else {
+        renderFileDetail(detail);
+      }
     } catch (e) {
-      btn.disabled = false;
-      btn.innerHTML = `${iconSvg('check')}<span>保存</span>`;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = `${iconSvg('check')}<span>保存</span>`;
+      }
       showToast('保存失败: ' + e.message, 'error');
     }
   }
@@ -2011,7 +3197,21 @@ function showShareModal(items) {
   // the copyable URL. Reused by the OK button (首次) and the "重新生成"
   // button afterwards.
   async function generateShareLink() {
-    const ttl = parseInt(document.getElementById('share-ttl').value, 10) || 0;
+    const ttlSelect = document.getElementById('share-ttl');
+    let ttl = 0;
+    if (ttlSelect && ttlSelect.value === 'custom') {
+      const valInput = document.getElementById('share-custom-val');
+      const unitSelect = document.getElementById('share-custom-unit');
+      const val = parseInt(valInput ? valInput.value : '', 10);
+      const unit = parseInt(unitSelect ? unitSelect.value : '86400', 10) || 86400;
+      if (!Number.isFinite(val) || val < 1) {
+        showModalInputError(valInput, '请输入大于 0 的整数');
+        return;
+      }
+      ttl = Math.max(1, val) * unit;
+    } else {
+      ttl = parseInt(ttlSelect ? ttlSelect.value : '0', 10) || 0;
+    }
     const okBtn = document.getElementById('modal-ok');
     okBtn.disabled = true;
     try {
@@ -2026,9 +3226,12 @@ function showShareModal(items) {
         const input = document.getElementById('share-url');
         input.value = url;
         document.getElementById('share-copy').onclick = (e) => copyText(url, e.currentTarget);
+        const openBtn = document.getElementById('share-open');
+        if (openBtn) openBtn.onclick = () => window.open(url, '_blank', 'noopener,noreferrer');
         input.focus();
         input.select();
       }
+      okBtn.textContent = '重新生成';
       okBtn.disabled = false;
     } catch (e) {
       okBtn.disabled = false;
@@ -2051,19 +3254,32 @@ function showShareModal(items) {
           <option value="604800" selected>7 天</option>
           <option value="2592000">30 天</option>
           <option value="0">永久有效</option>
+          <option value="custom">自定义…</option>
         </select>
       </label>
+      <div id="share-custom-wrap" class="share-ttl-custom" style="display:none">
+        <input type="number" id="share-custom-val" min="1" max="3650" value="3">
+        <select id="share-custom-unit">
+          <option value="3600">小时</option>
+          <option value="86400" selected>天</option>
+        </select>
+      </div>
       ${note}
       <div id="share-result" class="share-result" style="display:none">
         <input type="text" id="share-url" readonly>
         <button class="btn btn-sm" id="share-copy" title="复制链接">${iconSvg('copy')}<span>复制</span></button>
+        <button class="btn btn-sm" id="share-open" title="新标签打开">${iconSvg('globe')}</button>
       </div>
     </div>
   `, async () => {
     await generateShareLink();
-    // showModal re-arms the OK handler automatically; only the label changes.
-    document.getElementById('modal-ok').textContent = '重新生成';
   }, { okText: '生成链接' });
+
+  const ttlEl = document.getElementById('share-ttl');
+  const customWrap = document.getElementById('share-custom-wrap');
+  ttlEl?.addEventListener('change', () => {
+    if (customWrap) customWrap.style.display = ttlEl.value === 'custom' ? 'flex' : 'none';
+  });
 }
 
 // ── Share management（我的分享）──
@@ -2090,6 +3306,9 @@ async function showSharesModal() {
   }
 
   body.innerHTML = `
+    <div class="shares-search-bar">
+      <input type="text" id="shares-search" class="admin-search" placeholder="筛选分享名称 / 路径 / 创建者…" style="max-width:none;width:100%">
+    </div>
     <div class="shares-list">
       ${shares.map(s => {
         const sharePath = `${ONESHARE_BASE}/s/${encodeURIComponent(s.token)}`;
@@ -2100,14 +3319,18 @@ async function showSharesModal() {
         const contentHtml = hasItems
           ? `${iconSvg('share-2')} ${escapeHtml(s.name)} · ${s.items.map(i => escapeHtml(i.name) + (i.is_dir ? '/' : '')).join('、')}`
           : `${s.is_dir ? iconSvg('folder') : fileIcon(s.name)} ${escapeHtml(s.name)}`;
-        const expires = s.expires_at ? `至 ${escapeHtml(s.expires_at)}` : '永久有效';
+        const expiresHtml = s.expires_at
+          ? `<span title="${escapeHtml(s.expires_at)}">${escapeHtml(formatRemaining(s.expires_at))}</span>`
+          : '<span>永久有效</span>';
+        const pathHtml = s.path ? `<span class="share-path" title="${escapeHtml(s.path)}">${escapeHtml(s.path)}</span>` : '';
         return `
         <div class="share-row" data-token="${escapeHtml(s.token)}">
           <div class="share-main">
             <div class="share-name" title="${escapeHtml(contentTitle)}">${contentHtml}</div>
             <div class="share-meta">
               ${currentUser.is_admin ? `<span>${iconSvg('user')} ${escapeHtml(s.creator)}</span>` : ''}
-              <span>${expires}</span>
+              ${expiresHtml}
+              ${pathHtml}
               <a href="${escapeHtml(sharePath)}" target="_blank" rel="noopener noreferrer">${escapeHtml('/s/' + s.token.slice(0, 12))}…</a>
             </div>
           </div>
@@ -2119,6 +3342,10 @@ async function showSharesModal() {
         </div>`;
       }).join('')}
     </div>`;
+
+  if (typeof wireSearch === 'function') {
+    wireSearch('shares-search', '#modal-body .share-row', { unit: '条分享' });
+  }
 
   body.querySelectorAll('[data-share-copy]').forEach(btn => {
     btn.onclick = () => {
@@ -2135,17 +3362,37 @@ async function showSharesModal() {
     };
   });
   body.querySelectorAll('[data-share-revoke]').forEach(btn => {
+    let confirmTimer = null;
+    let armed = false;
+    const origHtml = btn.innerHTML;
     btn.onclick = async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = '确认?';
+        clearTimeout(confirmTimer);
+        confirmTimer = setTimeout(() => {
+          armed = false;
+          btn.innerHTML = origHtml;
+        }, 3000);
+        return;
+      }
+      clearTimeout(confirmTimer);
+      armed = false;
       btn.disabled = true;
+      const row = btn.closest('.share-row');
       try {
-        await API.revokeShare(btn.closest('.share-row').dataset.token);
-        btn.closest('.share-row').remove();
+        await API.revokeShare(row.dataset.token);
+        row.classList.add('removing');
         showToast('分享已撤销', 'success');
-        if (!body.querySelector('.share-row')) {
-          body.innerHTML = '<div class="shares-empty">还没有创建任何分享链接</div>';
-        }
+        setTimeout(() => {
+          row.remove();
+          if (!body.querySelector('.share-row')) {
+            body.innerHTML = '<div class="shares-empty">还没有创建任何分享链接</div>';
+          }
+        }, 160);
       } catch (e) {
         btn.disabled = false;
+        btn.innerHTML = origHtml;
         showToast('撤销失败: ' + e.message, 'error');
       }
     };
@@ -2153,7 +3400,7 @@ async function showSharesModal() {
 }
 
 // Clipboard write with execCommand fallback (http deployments, permissions).
-async function copyText(text, btn) {
+async function copyText(text, btn, toastMsg = '已复制链接') {
   let ok = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2163,8 +3410,7 @@ async function copyText(text, btn) {
   } catch (e) { /* fall through to execCommand */ }
   if (!ok) {
     const input = document.getElementById('share-url');
-    if (input) {
-      input.value = text;
+    if (input && input.value === text) {
       input.focus();
       input.select();
       ok = document.execCommand('copy');
@@ -2181,7 +3427,7 @@ async function copyText(text, btn) {
       ta.remove();
     }
   }
-  if (ok) showToast('已复制链接', 'success');
+  if (ok) showToast(toastMsg, 'success');
   else showToast('复制失败，请手动复制', 'error');
   if (btn) {
     const old = btn.innerHTML;
@@ -2190,19 +3436,89 @@ async function copyText(text, btn) {
   }
 }
 
+function showShortcutsModal() {
+  const rows = [
+    ['/', '聚焦搜索 / 筛选框'],
+    ['↑ / ↓', '在文件列表中移动焦点'],
+    ['Enter', '打开聚焦的文件或文件夹'],
+    ['Space', '选中 / 取消选中聚焦项'],
+    ['Ctrl/Cmd + A', '全选 / 取消全选'],
+    ['Shift + Click', '连续区间多选'],
+    ['F2', '重命名当前选中或聚焦项'],
+    ['Delete', '删除选中或聚焦项'],
+    ['Backspace / Alt + ←', '返回上一级目录'],
+    ['← / →', '预览页切换上/下一个文件'],
+    ['Ctrl/Cmd + S', '编辑器中保存（不退出）'],
+    ['Tab / Shift + Tab', '编辑器缩进 / 反缩进 2 空格'],
+    ['F5', '刷新当前目录或文件'],
+    ['Esc', '关闭弹窗/菜单/管理面板，或清除选择/搜索'],
+    ['?', '打开此快捷键帮助'],
+  ];
+  const html = `
+    <div class="shortcuts-list">
+      ${rows.map(([k, desc]) => `
+        <div class="shortcut-row">
+          <span class="shortcut-keys">${k.split(' / ').map(p => `<kbd class="kbd">${escapeHtml(p)}</kbd>`).join(' / ')}</span>
+          <span class="shortcut-desc">${escapeHtml(desc)}</span>
+        </div>`).join('')}
+    </div>`;
+  showModal('快捷键帮助', html, () => hideModal(), { okText: '知道了' });
+}
+
 // ── Modal helpers ──
 //
 // `opts`:
 //   wide       → add the `wide` class (large dialogs, e.g. file preview)
 //   hideFooter → hide the OK/Cancel footer (dialogs with their own actions)
 //   okText     → custom OK label
+let modalHideTimer = null;
+let modalLastFocus = null;
+
+function isModalOpen() {
+  const overlay = document.getElementById('modal-overlay');
+  return !!(overlay && overlay.classList.contains('is-open') && !overlay.classList.contains('is-closing'));
+}
+
+function showModalInputError(inputEl, msg) {
+  if (!inputEl) return;
+  let errEl = inputEl.parentElement?.querySelector('.modal-error');
+  if (!errEl) {
+    errEl = document.createElement('div');
+    errEl.className = 'modal-error';
+    inputEl.insertAdjacentElement('afterend', errEl);
+  }
+  errEl.textContent = msg;
+  inputEl.classList.remove('input-shake');
+  void inputEl.offsetWidth;
+  inputEl.classList.add('input-shake');
+  inputEl.focus();
+  if (!inputEl._errClearWired) {
+    inputEl._errClearWired = true;
+    inputEl.addEventListener('input', () => {
+      const e = inputEl.parentElement?.querySelector('.modal-error');
+      if (e) e.remove();
+      inputEl.classList.remove('input-shake');
+    });
+  }
+}
+
 function showModal(title, bodyHtml, onOk, opts = {}) {
+  const overlay = document.getElementById('modal-overlay');
   const modal = document.getElementById('modal');
+  if (modalHideTimer) {
+    clearTimeout(modalHideTimer);
+    modalHideTimer = null;
+  }
+  if (!isModalOpen()) {
+    modalLastFocus = document.activeElement;
+  }
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-body').innerHTML = bodyHtml;
   modal.classList.toggle('wide', !!opts.wide);
   document.querySelector('#modal .modal-footer').style.display = opts.hideFooter ? 'none' : 'flex';
-  document.getElementById('modal-overlay').style.display = 'flex';
+  overlay.classList.remove('is-closing');
+  overlay.style.display = 'flex';
+  overlay.classList.add('is-open');
 
   const okBtn = document.getElementById('modal-ok');
   const cancelBtn = document.getElementById('modal-cancel');
@@ -2231,8 +3547,7 @@ function showModal(title, bodyHtml, onOk, opts = {}) {
     try {
       if (onOk) await onOk();
     } finally {
-      const overlay = document.getElementById('modal-overlay');
-      if (overlay && overlay.style.display !== 'none') {
+      if (isModalOpen()) {
         okBtn.disabled = false;
         okBtn.onclick = runOk;
       }
@@ -2244,8 +3559,15 @@ function showModal(title, bodyHtml, onOk, opts = {}) {
   const input = document.getElementById('modal-body').querySelector('input:not([readonly])');
   if (input) {
     setTimeout(() => {
+      if (!isModalOpen()) return;
       input.focus();
-      if (input.type === 'text' && input.id !== 'gm-search') input.select();
+      if (input.type === 'text' && input.id !== 'gm-search') {
+        if (typeof opts.selectEnd === 'number' && opts.selectEnd > 0) {
+          input.setSelectionRange(0, opts.selectEnd);
+        } else {
+          input.select();
+        }
+      }
     }, 60);
     if (input.id !== 'gm-search' && !opts.hideFooter) {
       input.addEventListener('keydown', (e) => {
@@ -2255,25 +3577,54 @@ function showModal(title, bodyHtml, onOk, opts = {}) {
         }
       });
     }
+  } else if (!opts.hideFooter) {
+    setTimeout(() => {
+      if (!isModalOpen()) return;
+      (opts.danger ? cancelBtn : okBtn)?.focus();
+    }, 60);
   }
 }
 
-function hideModal() {
-  document.getElementById('modal-overlay').style.display = 'none';
-  // Reset the OK button (a confirm dialog may have restyled it) so the next
-  // modal starts in its default state, however this modal was dismissed.
+function hideModal(immediate = false) {
+  const overlay = document.getElementById('modal-overlay');
+  if (!overlay) return;
   const okBtn = document.getElementById('modal-ok');
-  if (okBtn) {
-    okBtn.textContent = '确定';
-    okBtn.classList.remove('btn-danger');
-    okBtn.classList.add('btn-primary');
-    okBtn.disabled = false;
+  if (okBtn) okBtn.onclick = null;
+  if (modalHideTimer) {
+    clearTimeout(modalHideTimer);
+    modalHideTimer = null;
   }
-  // Reset wide/footer overrides from the previous dialog.
-  const modal = document.getElementById('modal');
-  if (modal) modal.classList.remove('wide');
-  const footer = document.querySelector('#modal .modal-footer');
-  if (footer) footer.style.display = 'flex';
+
+  const finishHide = () => {
+    overlay.style.display = 'none';
+    overlay.classList.remove('is-open', 'is-closing');
+    if (okBtn) {
+      okBtn.textContent = '确定';
+      okBtn.classList.remove('btn-danger');
+      okBtn.classList.add('btn-primary');
+      okBtn.disabled = false;
+    }
+    const modal = document.getElementById('modal');
+    if (modal) modal.classList.remove('wide');
+    const footer = document.querySelector('#modal .modal-footer');
+    if (footer) footer.style.display = 'flex';
+    if (modalLastFocus && document.contains(modalLastFocus) && typeof modalLastFocus.focus === 'function') {
+      try { modalLastFocus.focus(); } catch (e) { /* noop */ }
+    }
+    modalLastFocus = null;
+  };
+
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (immediate || reduced || overlay.style.display === 'none') {
+    finishHide();
+    return;
+  }
+  overlay.classList.remove('is-open');
+  overlay.classList.add('is-closing');
+  modalHideTimer = setTimeout(() => {
+    modalHideTimer = null;
+    finishHide();
+  }, 120);
 }
 
 // ── Utilities ──
@@ -2286,7 +3637,8 @@ function hideModal() {
 // the exact same code as the normal app.
 function applyShareMode() {
   if (!SHARE) return;
-  ['btn-upload', 'btn-upload-folder', 'btn-mkdir', 'btn-my-shares', 'btn-admin'].forEach(id => {
+  document.body.classList.add('share-mode');
+  ['btn-upload', 'btn-upload-folder', 'btn-mkdir', 'btn-new-file', 'btn-my-shares', 'btn-admin'].forEach(id => {
     const b = document.getElementById(id);
     if (b) b.style.display = 'none';
   });
@@ -2294,8 +3646,8 @@ function applyShareMode() {
   document.querySelectorAll('#ctx-menu .ctx-item').forEach(item => {
     if (item.dataset.action !== 'download') item.style.display = 'none';
   });
-  // Selection bar: batch download stays; share/delete need a real account.
-  ['sel-share', 'sel-delete'].forEach(id => {
+  // Selection bar: batch download stays; share/move/delete need a real account.
+  ['sel-share', 'sel-move', 'sel-delete'].forEach(id => {
     const b = document.getElementById(id);
     if (b) b.style.display = 'none';
   });

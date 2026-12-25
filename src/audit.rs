@@ -63,16 +63,24 @@ pub mod actions {
     pub const DELETE: &str = "delete";
     /// A text file's content was saved through the online editor.
     pub const FILE_SAVE: &str = "file.save";
+    /// A new text file was created through the file manager.
+    pub const FILE_CREATE: &str = "file.create";
     /// A read (download) transfer token was issued.
     pub const TOKEN_READ: &str = "token.read";
     /// A write (upload) transfer token was issued.
     pub const TOKEN_WRITE: &str = "token.write";
     pub const GROUP_CREATE: &str = "group.create";
+    pub const GROUP_UPDATE: &str = "group.update";
     pub const GROUP_DELETE: &str = "group.delete";
     pub const GROUP_MEMBER_ADD: &str = "group.member.add";
     pub const GROUP_MEMBER_REMOVE: &str = "group.member.remove";
     pub const ACL_SET: &str = "acl.set";
     pub const ACL_REMOVE: &str = "acl.remove";
+    pub const SESSION_REVOKE: &str = "session.revoke";
+    pub const TRASH_RESTORE: &str = "trash.restore";
+    pub const TRASH_DELETE: &str = "trash.delete";
+    pub const TRASH_EMPTY: &str = "trash.empty";
+    pub const MAINTENANCE_CLEANUP: &str = "maintenance.cleanup";
     /// A temporary share link was created.
     pub const SHARE_CREATE: &str = "share.create";
     /// A temporary share link was revoked.

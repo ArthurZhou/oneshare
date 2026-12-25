@@ -202,3 +202,98 @@ pub struct UserInfo {
     pub email: Option<String>,
     pub is_admin: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub path: Option<String>,
+    pub q: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchResponse {
+    pub query: String,
+    pub base_path: String,
+    pub truncated: bool,
+    pub entries: Vec<FileEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateFileRequest {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateFileResponse {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateGroupRequest {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AclCheckQuery {
+    pub path: String,
+    #[serde(default)]
+    pub user_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AclMatchedRule {
+    pub id: i64,
+    pub path: String,
+    pub target: String,
+    pub permission: String,
+    pub winning: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AclCheckResponse {
+    pub path: String,
+    pub target_name: String,
+    pub is_guest: bool,
+    pub is_admin: bool,
+    pub effective_groups: Vec<String>,
+    pub via_default: bool,
+    pub can_read: bool,
+    pub can_write: bool,
+    pub display_path: Option<String>,
+    pub matched_rules: Vec<AclMatchedRule>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TrashEntry {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TrashListResponse {
+    pub enabled: bool,
+    pub entries: Vec<TrashEntry>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TrashRestoreRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TrashDeleteRequest {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub all: Option<bool>,
+}

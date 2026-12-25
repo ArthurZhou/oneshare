@@ -26,9 +26,18 @@
       <button id="btn-upload" class="btn btn-primary" title="上传文件"><i data-feather="upload"></i><span>上传</span></button>
       <button id="btn-upload-folder" class="btn" title="上传文件夹（保留结构）"><i data-feather="folder-plus"></i><span>文件夹</span></button>
       <button id="btn-mkdir" class="btn" title="新建文件夹"><i data-feather="folder"></i><span>新建文件夹</span></button>
+      <button id="btn-new-file" class="btn" title="新建文本文件"><i data-feather="file-plus"></i><span>新建文件</span></button>
     </div>
     <div class="toolbar-right">
+      <div class="toolbar-search" id="toolbar-search">
+        <i data-feather="search"></i>
+        <input type="text" id="file-filter" class="toolbar-search-input" placeholder="筛选 / 回车搜子目录 (/)" autocomplete="off">
+        <button type="button" id="file-filter-clear" class="toolbar-search-clear" title="清除 (Esc)" aria-label="清除搜索" style="display:none"><i data-feather="x"></i></button>
+        <button type="button" id="file-search-deep" class="btn btn-sm" title="在当前目录及子目录中递归搜索">全局</button>
+      </div>
+      <span id="dir-perm-badge" class="perm-badge" style="display:none"></span>
       <span id="list-summary" class="list-summary" aria-live="polite"></span>
+      <button id="btn-shortcuts" class="btn" title="快捷键帮助 (?)" aria-label="快捷键帮助"><i data-feather="help-circle"></i></button>
       <button id="btn-refresh" class="btn" title="刷新 (F5)" aria-label="刷新"><i data-feather="refresh-cw"></i></button>
       <button id="btn-my-shares" class="btn" title="我的分享" style="display:none"><i data-feather="share-2"></i><span>分享</span></button>
       <button id="btn-admin" class="btn btn-admin" title="管理员面板" style="display:none"><i data-feather="settings"></i><span>管理员</span></button>
@@ -39,7 +48,7 @@
     <div class="loading"><i data-feather="refresh-cw" class="spin"></i><span>加载中...</span></div>
   </div>
 
-  <div id="drag-overlay" class="drag-overlay" style="display:none">
+  <div id="drag-overlay" class="drag-overlay">
     <div class="drag-message"><i data-feather="upload"></i><span>拖动文件到此处上传</span></div>
   </div>
 </main>
@@ -49,14 +58,18 @@
   <div class="ctx-item" role="menuitem" data-action="download"><i data-feather="download"></i><span>下载</span></div>
   <div class="ctx-item" role="menuitem" data-action="share"><i data-feather="share-2"></i><span>分享</span></div>
   <div class="ctx-item" role="menuitem" data-action="rename"><i data-feather="edit-2"></i><span>重命名</span></div>
+  <div class="ctx-item" role="menuitem" data-action="move"><i data-feather="corner-up-right"></i><span>移动到...</span></div>
+  <div class="ctx-item" role="menuitem" data-action="calc-size"><i data-feather="hard-drive"></i><span>计算大小</span></div>
+  <div class="ctx-item" role="menuitem" data-action="acl"><i data-feather="shield"></i><span>访问控制</span></div>
   <div class="ctx-item ctx-danger" role="menuitem" data-action="delete"><i data-feather="trash-2"></i><span>删除</span></div>
 </div>
 
 <!-- Multi-select action bar (shown while files/folders are selected) -->
-<div id="selection-bar" class="selection-bar" style="display:none">
+<div id="selection-bar" class="selection-bar">
   <span id="selection-count">已选择 0 项</span>
   <button id="sel-download" class="btn btn-sm" title="下载选中项"><i data-feather="download"></i><span>下载</span></button>
   <button id="sel-share" class="btn btn-sm" title="批量分享（生成一个包含全部选中项的链接）"><i data-feather="share-2"></i><span>分享</span></button>
+  <button id="sel-move" class="btn btn-sm" title="移动选中项"><i data-feather="corner-up-right"></i><span>移动</span></button>
   <button id="sel-delete" class="btn btn-sm btn-danger" title="删除选中项"><i data-feather="trash-2"></i><span>删除</span></button>
   <button id="sel-clear" class="btn btn-sm" title="取消选择" aria-label="取消选择"><i data-feather="x"></i><span>取消</span></button>
 </div>
@@ -77,10 +90,13 @@
 </div>
 
 <!-- Transfers: upload/download progress with resume -->
-<div id="transfers-panel" class="transfers-panel" style="display:none">
+<div id="transfers-panel" class="transfers-panel">
   <div class="transfers-header">
-    <span><i data-feather="activity"></i><span>传输</span></span>
-    <button id="transfers-clear" class="modal-close" title="清除已完成的任务" aria-label="清除已完成的任务"><i data-feather="x"></i></button>
+    <span><i data-feather="activity"></i><span>传输</span><span id="transfers-title-meta" class="transfers-title-meta"></span></span>
+    <div class="transfers-header-actions">
+      <button id="transfers-toggle" class="modal-close" title="折叠 / 展开" aria-label="折叠传输面板" aria-expanded="true"><i data-feather="chevron-down"></i></button>
+      <button id="transfers-clear" class="modal-close" title="清除已完成的任务" aria-label="清除已完成的任务"><i data-feather="x"></i></button>
+    </div>
   </div>
   <div id="tuning-bar" class="tuning-bar" style="display:none">
     <span id="tuning-phase" class="tuning-phase">—</span>
@@ -98,15 +114,19 @@
 <div id="toast-container" class="toast-container"></div>
 
 <!-- Admin Panel -->
+<div id="admin-backdrop" class="admin-backdrop" style="display:none"></div>
 <div id="admin-panel" class="admin-panel" style="display:none">
   <div class="admin-header">
     <h3><i data-feather="settings"></i> 管理</h3>
     <button class="modal-close" id="admin-close"><i data-feather="x"></i></button>
   </div>
   <div class="admin-tabs">
-    <button class="admin-tab active" data-tab="acl">访问控制</button>
+    <button class="admin-tab active" data-tab="overview">概览</button>
+    <button class="admin-tab" data-tab="acl">访问控制</button>
     <button class="admin-tab" data-tab="groups">群组</button>
     <button class="admin-tab" data-tab="users">用户</button>
+    <button class="admin-tab" data-tab="shares">分享</button>
+    <button class="admin-tab" data-tab="trash">回收站</button>
     <button class="admin-tab" data-tab="audit">审计日志</button>
   </div>
   <div id="admin-content"></div>

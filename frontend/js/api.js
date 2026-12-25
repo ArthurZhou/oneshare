@@ -40,18 +40,17 @@ const API = {
       // treated as guests with `guest`-group permissions, so the file APIs no
       // longer return 401 for them. A 401 here means a session is genuinely
       // invalid/expired — surface the error instead of bouncing the user.
-      if (res.status === 401) {
-        const err = new Error('Not signed in');
-        err.status = 401;
-        throw err;
-      }
-      if (res.status === 403) {
-        const err = new Error('Permission denied');
-        err.status = 403;
-        throw err;
-      }
-      const txt = await res.text();
-      const err = new Error(txt || `HTTP ${res.status}`);
+      const txt = (await res.text()).trim();
+      const friendlyByStatus = {
+        401: '请先登录',
+        403: '无权执行此操作',
+        404: '路径不存在或已被删除',
+        409: '目标已存在（名称冲突）',
+        413: '文件过大，超出限制',
+        415: '不支持此文件类型',
+      };
+      const isGeneric = !txt || /^HTTP\s+\d+$/i.test(txt);
+      const err = new Error(isGeneric ? (friendlyByStatus[res.status] || `HTTP ${res.status}`) : txt);
       // Attach the HTTP status so callers (e.g. the file explorer) can react
       // to specific codes, like auto-falling back to the root on a 404.
       err.status = res.status;
@@ -69,6 +68,8 @@ const API = {
 
   // ── Files ──
   listFiles: (path = '') => API.fetch(`/api/files/list?path=${encodeURIComponent(path)}`),
+  searchFiles: (path, q, limit = 100) => API.fetch(`/api/files/search?path=${encodeURIComponent(path || '')}&q=${encodeURIComponent(q)}&limit=${limit}`),
+  createFile: (path, name, content = '') => API.fetch('/api/files/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, name, content }) }),
   deleteFile: (path) => API.fetch('/api/files/delete', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }),
   renameFile: (path, newName) => API.fetch('/api/files/rename', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, new_name: newName }) }),
   moveFile: (source, destination) => API.fetch('/api/files/move', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, destination }) }),
@@ -101,16 +102,29 @@ const API = {
   rawUrl: (path) => `${API.base}/api/files/raw?path=${encodeURIComponent(path)}`,
 
   // ── Admin ──
+  getAdminStats: () => API.fetch('/api/admin/stats'),
+  runMaintenanceCleanup: () => API.fetch('/api/admin/maintenance/cleanup', { method: 'POST' }),
   getUsers: () => API.fetch('/api/admin/users'),
+  revokeUserSessions: (id) => API.fetch(`/api/admin/users/${id}/sessions`, { method: 'DELETE' }),
   getGroups: () => API.fetch('/api/admin/groups'),
   createGroup: (name, description) => API.fetch('/api/admin/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, description }) }),
+  updateGroup: (id, name, description) => API.fetch(`/api/admin/groups/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, description }) }),
   deleteGroup: (id) => API.fetch(`/api/admin/groups/${id}`, { method: 'DELETE' }),
   getGroupMembers: (id) => API.fetch(`/api/admin/groups/${id}/members`),
   addUserToGroup: (userId, groupId) => API.fetch('/api/admin/groups/add-user', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, group_id: groupId }) }),
   removeUserFromGroup: (userId, groupId) => API.fetch('/api/admin/groups/remove-user', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, group_id: groupId }) }),
   getAcl: () => API.fetch('/api/admin/acl'),
   setAcl: (path, userId, groupId, permission) => API.fetch('/api/admin/acl', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, user_id: userId, group_id: groupId, permission }) }),
+  updateAcl: (id, path, userId, groupId, permission) => API.fetch(`/api/admin/acl/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, user_id: userId, group_id: groupId, permission }) }),
+  checkAcl: (path, userId) => {
+    const qs = new URLSearchParams({ path });
+    if (userId != null && userId !== '') qs.set('user_id', String(userId));
+    return API.fetch(`/api/admin/acl/check?${qs.toString()}`);
+  },
   removeAcl: (id) => API.fetch(`/api/admin/acl/${id}`, { method: 'DELETE' }),
+  getTrash: () => API.fetch('/api/admin/trash'),
+  restoreTrash: (path) => API.fetch('/api/admin/trash/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }),
+  deleteTrash: (payload) => API.fetch('/api/admin/trash', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
 
   // ── Audit log ──
   // Paged audit entries. `params`: { limit, offset, action, q }.

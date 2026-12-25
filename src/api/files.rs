@@ -556,7 +556,7 @@ fn move_to_trash(
 /// Recursively copy a directory tree (used for cross-device trash moves).
 /// Symlinks are skipped so moving a directory to trash never copies targets
 /// outside `root_dir`.
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -708,6 +708,314 @@ pub async fn mv(
     );
 
     Ok(StatusCode::OK)
+}
+
+/// Validate a single file or directory name (no separators, NUL, `.` or `..`).
+fn is_valid_entry_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+        && name != "."
+        && name != ".."
+}
+
+const SEARCH_MAX_DEPTH: usize = 16;
+const SEARCH_MAX_VISITED: usize = 10_000;
+
+/// Iterative DFS search under `roots` (`(display_dir, real_dir, depth)`),
+/// skipping hidden files, symlinks, and anything `allow` rejects.
+fn search_entries(
+    root: &std::path::Path,
+    base_path: &str,
+    q_lower: &str,
+    limit: usize,
+    mut stack: Vec<(String, String, usize)>,
+    mut results: Vec<FileEntry>,
+    mut visited: usize,
+    mut truncated: bool,
+    allow: &dyn Fn(&str) -> bool,
+) -> (Vec<FileEntry>, bool) {
+    while let Some((disp_dir, real_dir, depth)) = stack.pop() {
+        if truncated {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(root.join(&real_dir)) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            if visited >= SEARCH_MAX_VISITED {
+                truncated = true;
+                break;
+            }
+            visited += 1;
+
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some((fe, entry_real)) = build_entry(root, &name, &disp_dir, &real_dir) else {
+                continue;
+            };
+            if !allow(&entry_real) {
+                continue;
+            }
+
+            let rel_under_base = if base_path.is_empty() {
+                fe.path.as_str()
+            } else {
+                fe.path
+                    .strip_prefix(base_path)
+                    .and_then(|s| s.strip_prefix('/'))
+                    .unwrap_or(fe.path.as_str())
+            };
+            let matched = fe.name.to_lowercase().contains(q_lower)
+                || rel_under_base.to_lowercase().contains(q_lower);
+            if matched {
+                let is_dir = fe.is_dir;
+                let fe_path = fe.path.clone();
+                results.push(fe);
+                if results.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                if is_dir && depth < SEARCH_MAX_DEPTH {
+                    stack.push((fe_path, entry_real, depth + 1));
+                }
+            } else if fe.is_dir && depth < SEARCH_MAX_DEPTH {
+                stack.push((fe.path, entry_real, depth + 1));
+            }
+        }
+    }
+
+    results.sort_by(|a, b| {
+        if a.is_dir != b.is_dir {
+            b.is_dir.cmp(&a.is_dir)
+        } else {
+            a.path.to_lowercase().cmp(&b.path.to_lowercase())
+        }
+    });
+
+    (results, truncated)
+}
+
+pub async fn search(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<SearchResponse>, StatusCode> {
+    let q = query.q.trim();
+    let base_path = query
+        .path
+        .unwrap_or_default()
+        .trim_matches('/')
+        .to_string();
+    if q.is_empty() {
+        return Ok(Json(SearchResponse {
+            query: String::new(),
+            base_path,
+            truncated: false,
+            entries: Vec::new(),
+        }));
+    }
+
+    let limit = query.limit.unwrap_or(100).clamp(1, 200);
+    let ru = get_request_user(&jar, &state.db).await?;
+    let acl_entries = ru.acl_entries(&state.db)?;
+    let root = state.config.root_dir().clone();
+    let q_lower = q.to_lowercase();
+
+    let mut stack: Vec<(String, String, usize)> = Vec::new();
+    let mut results: Vec<FileEntry> = Vec::new();
+    let mut visited: usize = 0;
+    let mut truncated = false;
+
+    if sees_real_tree(&ru.user, &ru.groups, &acl_entries) {
+        let real = acl::sanitize_path(&base_path).ok_or(StatusCode::BAD_REQUEST)?;
+        ensure_no_symlink(&root, &real)?;
+        if !acl::can_access(&ru.user, &ru.groups, &acl_entries, &real, &Permission::Read) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        stack.push((base_path.clone(), real, 0));
+    } else if base_path.is_empty() {
+        for share in acl::user_shares(&ru.user, &ru.groups, &acl_entries) {
+            if visited >= SEARCH_MAX_VISITED {
+                truncated = true;
+                break;
+            }
+            visited += 1;
+
+            let full = root.join(&share.real_path);
+            let Ok(md) = std::fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if md.file_type().is_symlink() {
+                continue;
+            }
+            if !acl::can_access(
+                &ru.user,
+                &ru.groups,
+                &acl_entries,
+                &share.real_path,
+                &Permission::Read,
+            ) {
+                continue;
+            }
+            let is_dir = md.is_dir();
+            if share.virtual_name.to_lowercase().contains(&q_lower) {
+                let modified = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| {
+                        chrono::DateTime::from_timestamp(
+                            t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64,
+                            0,
+                        )
+                    })
+                    .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
+                let mime_type = if is_dir {
+                    "inode/directory".to_string()
+                } else {
+                    mime_guess::from_path(&share.virtual_name)
+                        .first_or_octet_stream()
+                        .to_string()
+                };
+                results.push(FileEntry {
+                    name: share.virtual_name.clone(),
+                    path: share.virtual_name.clone(),
+                    is_dir,
+                    size: md.len(),
+                    modified,
+                    mime_type,
+                });
+                if results.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+            }
+            if is_dir {
+                stack.push((share.virtual_name, share.real_path, 0));
+            }
+        }
+    } else {
+        let real = acl::resolve_virtual(
+            &base_path,
+            &acl::user_shares(&ru.user, &ru.groups, &acl_entries),
+        )
+        .ok_or(StatusCode::NOT_FOUND)?;
+        if !acl::can_access(&ru.user, &ru.groups, &acl_entries, &real, &Permission::Read) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        ensure_no_symlink(&root, &real)?;
+        stack.push((base_path.clone(), real, 0));
+    }
+
+    let allow = |real: &str| {
+        acl::can_access(&ru.user, &ru.groups, &acl_entries, real, &Permission::Read)
+    };
+    let (entries, truncated) = search_entries(
+        &root,
+        &base_path,
+        &q_lower,
+        limit,
+        stack,
+        results,
+        visited,
+        truncated,
+        &allow,
+    );
+
+    Ok(Json(SearchResponse {
+        query: q.to_string(),
+        base_path,
+        truncated,
+        entries,
+    }))
+}
+
+pub async fn create_file(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+    Json(body): Json<CreateFileRequest>,
+) -> Result<(StatusCode, Json<CreateFileResponse>), StatusCode> {
+    if !is_valid_entry_name(&body.name) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if body.content.len() as u64 > MAX_TEXT_SIZE {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    let ru = get_request_user(&jar, &state.db).await?;
+    let real_parent = resolve_checked(&state, &ru, &body.path, Permission::Write).await?;
+    let root = state.config.root_dir().clone();
+    ensure_no_symlink(&root, &real_parent)?;
+
+    let parent_full = root.join(&real_parent);
+    if !parent_full.is_dir() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let real_target = if real_parent.is_empty() {
+        body.name.clone()
+    } else {
+        format!("{}/{}", real_parent, body.name)
+    };
+    ensure_no_symlink(&root, &real_target)?;
+
+    let acl_entries = ru.acl_entries(&state.db)?;
+    if !acl::can_access(
+        &ru.user,
+        &ru.groups,
+        &acl_entries,
+        &real_target,
+        &Permission::Write,
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let full_target = root.join(&real_target);
+    if full_target.exists() {
+        return Err(StatusCode::CONFLICT);
+    }
+
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&full_target)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                StatusCode::CONFLICT
+            } else {
+                tracing::error!("Failed to create '{}': {}", full_target.display(), e);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })?;
+    if let Err(e) = file.write_all(body.content.as_bytes()) {
+        tracing::error!("Failed to write new file '{}': {}", full_target.display(), e);
+        let _ = std::fs::remove_file(&full_target);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    let display_parent = body.path.trim_matches('/');
+    let display_target = if display_parent.is_empty() {
+        body.name.clone()
+    } else {
+        format!("{}/{}", display_parent, body.name)
+    };
+    audit::record(
+        &state.db,
+        &ru.user,
+        actions::FILE_CREATE,
+        &display_target,
+        &format!("{} bytes", body.content.len()),
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateFileResponse {
+            path: display_target,
+            name: body.name,
+        }),
+    ))
 }
 
 pub async fn mkdir(
@@ -1712,6 +2020,83 @@ mod tests {
         assert_eq!(resp.headers().get("content-range").unwrap(), "bytes 2-5/10");
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"2345");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn valid_entry_name_rejects_traversal_and_separators() {
+        assert!(is_valid_entry_name("notes.md"));
+        assert!(is_valid_entry_name("a..b.txt"));
+        assert!(!is_valid_entry_name(""));
+        assert!(!is_valid_entry_name("."));
+        assert!(!is_valid_entry_name(".."));
+        assert!(!is_valid_entry_name("a/b"));
+        assert!(!is_valid_entry_name("a\\b"));
+        assert!(!is_valid_entry_name("a\0b"));
+    }
+
+    #[test]
+    fn search_entries_filters_hidden_symlinks_acl_and_truncates() {
+        let root = temp_root("search-entries");
+        std::fs::create_dir_all(root.join("docs/sub")).unwrap();
+        std::fs::write(root.join("docs/Report.txt"), b"r").unwrap();
+        std::fs::write(root.join("docs/.hidden-report.txt"), b"h").unwrap();
+        std::fs::write(root.join("docs/sub/report_final.md"), b"f").unwrap();
+        std::fs::write(root.join("docs/sub/blocked_report.txt"), b"b").unwrap();
+        #[cfg(unix)]
+        {
+            let target = root.join("docs/Report.txt");
+            let _ = std::os::unix::fs::symlink(target, root.join("docs/link_report.txt"));
+        }
+
+        let allow = |real: &str| !real.ends_with("blocked_report.txt");
+        let (entries, truncated) = search_entries(
+            &root,
+            "docs",
+            "report",
+            10,
+            vec![("docs".to_string(), "docs".to_string(), 0)],
+            Vec::new(),
+            0,
+            false,
+            &allow,
+        );
+        // Should match docs/Report.txt and docs/sub/report_final.md only (hidden, symlink, blocked skipped).
+        assert!(!truncated);
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["docs/Report.txt", "docs/sub/report_final.md"]);
+
+        // Relative path match (query includes directory segment under base_path).
+        let (entries, truncated) = search_entries(
+            &root,
+            "docs",
+            "sub/report",
+            10,
+            vec![("docs".to_string(), "docs".to_string(), 0)],
+            Vec::new(),
+            0,
+            false,
+            &allow,
+        );
+        assert!(!truncated);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "docs/sub/report_final.md");
+
+        // Limit truncates cleanly.
+        let (entries, truncated) = search_entries(
+            &root,
+            "docs",
+            "report",
+            1,
+            vec![("docs".to_string(), "docs".to_string(), 0)],
+            Vec::new(),
+            0,
+            false,
+            &allow,
+        );
+        assert!(truncated);
+        assert_eq!(entries.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

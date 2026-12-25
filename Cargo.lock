@@ -363,7 +363,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -932,9 +932,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libfw-core"
-version = "0.5.0"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7740b61f3738ad78e12a19e419f545e4c255d0c265943e6e4e3831c8a8bcc9d"
+checksum = "3bd0e5c9cb7f9d51a7bdd7cbde5b440597872bd0f488e218ef71108a9bba8b71"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -949,9 +949,9 @@ dependencies = [
 
 [[package]]
 name = "libfw-server"
-version = "0.5.0"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175f83950165eb30c0cd07f200a6cb148b51095b86ecd7554b16c8549f964ce0"
+checksum = "1f0e8046a78f575ed601e26824e1ca0ecd871cd6cf9ea74a29186b084f6895a0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1082,7 +1082,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oneshare"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1427,7 +1427,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2229,7 +2229,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

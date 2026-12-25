@@ -42,6 +42,17 @@ impl Database {
         Ok(db)
     }
 
+    /// Compute the effective `is_admin` flag matching [`Self::apply_admin_flag`].
+    fn compute_is_admin(&self, oidc_sub: &str, display_name: &str, stored: i64) -> i64 {
+        if oidc_sub.starts_with(SHARE_SUB_PREFIX) {
+            return 0;
+        }
+        if let Some(name) = &self.admin_user {
+            return (name == display_name || name == oidc_sub) as i64;
+        }
+        stored
+    }
+
     /// Apply the config-defined admin to a freshly loaded user row.
     ///
     /// Without `admin_user` the stored `is_admin` flag (legacy "first user
@@ -53,13 +64,7 @@ impl Database {
         // can NEVER be admins: their display_name is attacker-influenced (the
         // share title = shared file names), so a config `admin_user` match
         // would be a privilege-escalation vector.
-        if user.oidc_sub.starts_with(SHARE_SUB_PREFIX) {
-            user.is_admin = 0;
-            return user;
-        }
-        if let Some(name) = &self.admin_user {
-            user.is_admin = (name == &user.display_name || name == &user.oidc_sub) as i64;
-        }
+        user.is_admin = self.compute_is_admin(&user.oidc_sub, &user.display_name, user.is_admin);
         user
     }
 
@@ -380,6 +385,11 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_user_sessions(&self, user_id: i64) -> Result<usize, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
+    }
+
     /// Remove sessions whose `expires_at` is in the past (called on a timer
     /// by the server; sessions are never read after expiry anyway, this just
     /// keeps the table from growing without bound). Returns the number of
@@ -429,6 +439,40 @@ impl Database {
             description: Some(description.into()),
             member_count: 0,
         })
+    }
+
+    pub fn update_group(
+        &self,
+        group_id: i64,
+        name: &str,
+        description: &str,
+    ) -> Result<Option<GroupRow>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE groups_ SET name = ?1, description = ?2 WHERE id = ?3",
+            params![name, description, group_id],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.name, g.description, COUNT(ug.user_id)
+             FROM groups_ g
+             LEFT JOIN user_groups ug ON ug.group_id = g.id
+             WHERE g.id = ?1
+             GROUP BY g.id",
+        )?;
+        let mut rows = stmt.query(params![group_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(GroupRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                member_count: row.get(3)?,
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn delete_group(&self, group_id: i64) -> Result<(), rusqlite::Error> {
@@ -560,6 +604,36 @@ impl Database {
         Ok(rows)
     }
 
+    pub fn list_users_admin(&self) -> Result<Vec<AdminUserRow>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT u.id, u.oidc_sub, u.display_name, u.email, u.is_admin,
+                    COUNT(CASE WHEN datetime(s.expires_at) > datetime('now') THEN 1 END) AS active_sessions,
+                    u.created_at
+             FROM users u
+             LEFT JOIN sessions s ON s.user_id = u.id
+             GROUP BY u.id
+             ORDER BY u.id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let oidc_sub: String = row.get(1)?;
+                let display_name: String = row.get(2)?;
+                let stored_is_admin: i64 = row.get(4)?;
+                Ok(AdminUserRow {
+                    id: row.get(0)?,
+                    is_admin: self.compute_is_admin(&oidc_sub, &display_name, stored_is_admin),
+                    oidc_sub,
+                    display_name,
+                    email: row.get(3)?,
+                    active_sessions: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     // ── ACL ──
 
     pub fn set_acl(
@@ -571,13 +645,41 @@ impl Database {
     ) -> Result<(), rusqlite::Error> {
         {
             let conn = self.conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO acl_entries (path, user_id, group_id, permission) VALUES (?1, ?2, ?3, ?4)",
+            let updated = conn.execute(
+                "UPDATE acl_entries SET permission = ?4
+                 WHERE path = ?1 AND user_id IS ?2 AND group_id IS ?3",
                 params![path, user_id, group_id, permission],
             )?;
+            if updated == 0 {
+                conn.execute(
+                    "INSERT INTO acl_entries (path, user_id, group_id, permission) VALUES (?1, ?2, ?3, ?4)",
+                    params![path, user_id, group_id, permission],
+                )?;
+            }
         }
         self.invalidate_acl_cache();
         Ok(())
+    }
+
+    pub fn update_acl(
+        &self,
+        acl_id: i64,
+        path: &str,
+        user_id: Option<i64>,
+        group_id: Option<i64>,
+        permission: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        let updated = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE acl_entries
+                 SET path = ?1, user_id = ?2, group_id = ?3, permission = ?4
+                 WHERE id = ?5",
+                params![path, user_id, group_id, permission, acl_id],
+            )?
+        };
+        self.invalidate_acl_cache();
+        Ok(updated > 0)
     }
 
     pub fn remove_acl(&self, acl_id: i64) -> Result<(), rusqlite::Error> {
@@ -991,6 +1093,34 @@ impl Database {
         }
         Ok(entries)
     }
+
+    pub fn get_admin_counts(&self) -> Result<AdminCounts, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        let active_sessions: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE datetime(expires_at) > datetime('now')",
+            [],
+            |r| r.get(0),
+        )?;
+        let groups: i64 = conn.query_row("SELECT COUNT(*) FROM groups_", [], |r| r.get(0))?;
+        let acl_rules: i64 = conn.query_row("SELECT COUNT(*) FROM acl_entries", [], |r| r.get(0))?;
+        let active_shares: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM share_links
+             WHERE expires_at IS NULL OR expires_at > datetime('now', 'localtime')",
+            [],
+            |r| r.get(0),
+        )?;
+        let audit_entries: i64 =
+            conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+        Ok(AdminCounts {
+            users,
+            active_sessions,
+            groups,
+            acl_rules,
+            active_shares,
+            audit_entries,
+        })
+    }
 }
 
 /// One share link (see the `share_links` table). `real_path` is the true
@@ -1025,6 +1155,27 @@ pub struct UserRow {
     pub display_name: String,
     pub email: Option<String>,
     pub is_admin: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdminUserRow {
+    pub id: i64,
+    pub oidc_sub: String,
+    pub display_name: String,
+    pub email: Option<String>,
+    pub is_admin: i64,
+    pub active_sessions: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdminCounts {
+    pub users: i64,
+    pub active_sessions: i64,
+    pub groups: i64,
+    pub acl_rules: i64,
+    pub active_shares: i64,
+    pub audit_entries: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1198,5 +1349,137 @@ mod tests {
 
         db.delete_group(g.id).unwrap();
         assert!(db.list_acl_entries_cached().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_acl_deduplicates_same_path_and_target() {
+        let db = temp_db("set-acl-upsert");
+        let g = db.create_group("team", "team group").unwrap();
+        let u = db.create_user("sub-u1", "alice", "a@example.com").unwrap();
+
+        db.set_acl("docs", None, Some(g.id), "read").unwrap();
+        db.set_acl("docs", None, Some(g.id), "write").unwrap();
+        let entries = db.list_acl_entries_cached().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].permission, "write");
+
+        // Different target type on same path creates a separate row.
+        db.set_acl("docs", Some(u.id), None, "read").unwrap();
+        db.set_acl("docs", Some(u.id), None, "write").unwrap();
+        let entries = db.list_acl_entries_cached().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|e| e.user_id == Some(u.id) && e.permission == "write"));
+    }
+
+    #[test]
+    fn update_acl_modifies_row_and_invalidates_cache() {
+        let db = temp_db("update-acl");
+        let g = db.create_group("editors", "").unwrap();
+        let u = db.create_user("sub-u2", "bob", "b@example.com").unwrap();
+
+        db.set_acl("docs", None, Some(g.id), "read").unwrap();
+        let id = db.list_acl_entries_cached().unwrap()[0].id;
+
+        assert!(db.update_acl(id, "shared/docs", Some(u.id), None, "write").unwrap());
+        let entries = db.list_acl_entries_cached().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "shared/docs");
+        assert_eq!(entries[0].user_id, Some(u.id));
+        assert_eq!(entries[0].group_id, None);
+        assert_eq!(entries[0].permission, "write");
+
+        assert!(!db.update_acl(99999, "x", None, Some(g.id), "read").unwrap());
+    }
+
+    #[test]
+    fn update_group_renames_checks_missing_and_conflict() {
+        let db = temp_db("update-group");
+        let g1 = db.create_group("alpha", "first").unwrap();
+        let g2 = db.create_group("beta", "second").unwrap();
+        let u = db.create_user("sub-u3", "carol", "c@example.com").unwrap();
+        db.add_user_to_group(u.id, g1.id).unwrap();
+
+        let updated = db
+            .update_group(g1.id, "alpha-renamed", "updated desc")
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.id, g1.id);
+        assert_eq!(updated.name, "alpha-renamed");
+        assert_eq!(updated.description.as_deref(), Some("updated desc"));
+        assert_eq!(updated.member_count, 1);
+
+        assert!(db.update_group(99999, "missing", "").unwrap().is_none());
+        let err = db.update_group(g2.id, "alpha-renamed", "").unwrap_err();
+        assert!(matches!(err, rusqlite::Error::SqliteFailure(_, _)));
+    }
+
+    #[test]
+    fn list_users_admin_and_delete_user_sessions() {
+        let db = temp_db("users-admin-sessions");
+        let u1 = db.create_user("sub-a", "alice", "a@example.com").unwrap();
+        let u2 = db.create_user("sub-b", "bob", "b@example.com").unwrap();
+        let _s1 = db.create_session(u1.id).unwrap();
+        let _s2 = db.create_session(u1.id).unwrap();
+        let _s3 = db.create_session(u2.id).unwrap();
+        // Add an expired session for u1; must not be counted as active.
+        let expired = (chrono::Utc::now() - chrono::Duration::minutes(5))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)",
+                params!["exp-1", u1.id, expired],
+            )
+            .unwrap();
+        }
+
+        let rows = db.list_users_admin().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].display_name, "alice");
+        assert_eq!(rows[0].is_admin, 1);
+        assert_eq!(rows[0].active_sessions, 2);
+        assert!(!rows[0].created_at.is_empty());
+        assert_eq!(rows[1].display_name, "bob");
+        assert_eq!(rows[1].is_admin, 0);
+        assert_eq!(rows[1].active_sessions, 1);
+
+        let removed = db.delete_user_sessions(u1.id).unwrap();
+        assert_eq!(removed, 3); // includes expired row for that user
+        let rows = db.list_users_admin().unwrap();
+        assert_eq!(rows[0].active_sessions, 0);
+        assert_eq!(rows[1].active_sessions, 1);
+    }
+
+    #[test]
+    fn get_admin_counts_reports_active_entities() {
+        let db = temp_db("admin-counts");
+        let u = db.create_user("sub-c", "admin", "adm@example.com").unwrap();
+        let _s = db.create_session(u.id).unwrap();
+        let g = db.create_group("eng", "engineering").unwrap();
+        db.set_acl("docs", None, Some(g.id), "read").unwrap();
+        db.create_share_link("tok-active", "docs", "docs", "docs", true, u.id, "admin", None)
+            .unwrap();
+        db.create_share_link(
+            "tok-expired",
+            "docs",
+            "docs",
+            "docs",
+            true,
+            u.id,
+            "admin",
+            Some("2000-01-01 00:00:00"),
+        )
+        .unwrap();
+        db.insert_audit(Some(u.id), "admin", "login", "", "").unwrap();
+
+        let counts = db.get_admin_counts().unwrap();
+        assert_eq!(counts.users, 1);
+        assert_eq!(counts.active_sessions, 1);
+        // default + guest + eng
+        assert_eq!(counts.groups, 3);
+        assert_eq!(counts.acl_rules, 1);
+        assert_eq!(counts.active_shares, 1);
+        assert_eq!(counts.audit_entries, 1);
     }
 }

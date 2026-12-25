@@ -36,14 +36,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Close context menu on click outside
+  // Close context menu on click outside, scroll, or resize
   document.addEventListener('click', () => hideContextMenu());
+  window.addEventListener('scroll', () => hideContextMenu(), { capture: true, passive: true });
+  window.addEventListener('resize', () => hideContextMenu());
+
+  // Collapse / expand transfers panel
+  document.getElementById('transfers-toggle')?.addEventListener('click', () => {
+    const panel = document.getElementById('transfers-panel');
+    const btn = document.getElementById('transfers-toggle');
+    if (!panel || !btn) return;
+    const collapsed = panel.classList.toggle('collapsed');
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  });
 
   // Clear finished transfer tasks (keep active and cancelling tasks)
   document.getElementById('transfers-clear')?.addEventListener('click', () => {
     transfers = transfers.filter(t => {
       if (t.status === 'active' || t.status === 'cancelling') return true;
       clearTimeout(t._cancelTimer);
+      clearTimeout(t._autoRemoveTimer);
       return false;
     });
     renderTransfers();
@@ -89,13 +101,56 @@ function setupEventListeners() {
     showMkdirModal();
   });
 
+  // New text file button
+  document.getElementById('btn-new-file')?.addEventListener('click', () => {
+    if (!currentUser) { showToast('请先登录', 'error'); return; }
+    showNewFileModal();
+  });
+
+  // Toolbar inline filter & recursive search
+  const fileFilterEl = document.getElementById('file-filter');
+  fileFilterEl?.addEventListener('input', (e) => {
+    applyFileFilter(e.target.value);
+  });
+  fileFilterEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runDeepSearch(e.target.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      exitSearchMode();
+      e.target.blur();
+    }
+  });
+  document.getElementById('file-filter-clear')?.addEventListener('click', () => {
+    exitSearchMode();
+    fileFilterEl?.focus();
+  });
+  document.getElementById('file-search-deep')?.addEventListener('click', () => {
+    runDeepSearch(fileFilterEl ? fileFilterEl.value : '');
+  });
+
+  // Shortcuts help button
+  document.getElementById('btn-shortcuts')?.addEventListener('click', () => {
+    showShortcutsModal();
+  });
+
   // Refresh button
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
-    loadFiles(currentPath);
+    if (currentView === 'file' && currentFilePath) {
+      openFileDetail({ path: currentFilePath }, true);
+    } else {
+      loadFiles(currentPath, { restoreScroll: true });
+    }
   });
 
   // Multi-select action bar
   document.getElementById('sel-download')?.addEventListener('click', () => downloadSelected());
+  document.getElementById('sel-move')?.addEventListener('click', () => {
+    const items = [...selectedPaths.values()];
+    if (items.length) showMoveModal(items);
+  });
   document.getElementById('sel-delete')?.addEventListener('click', () => deleteSelected());
   document.getElementById('sel-clear')?.addEventListener('click', () => clearSelection());
   document.getElementById('sel-share')?.addEventListener('click', () => {
@@ -111,9 +166,12 @@ function setupEventListeners() {
     toggleAdminPanel();
   });
 
-  // Admin close button
+  // Admin close button & backdrop click
   document.getElementById('admin-close')?.addEventListener('click', () => {
-    document.getElementById('admin-panel').style.display = 'none';
+    closeAdminPanel();
+  });
+  document.getElementById('admin-backdrop')?.addEventListener('click', () => {
+    closeAdminPanel();
   });
 
   // Admin tabs
@@ -127,39 +185,134 @@ function setupEventListeners() {
 
   // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
-    const modalOpen = document.getElementById('modal-overlay')?.style.display === 'flex';
-    const adminOpen = document.getElementById('admin-panel')?.style.display === 'flex';
-    if (modalOpen || adminOpen) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    if (isModalOpen() || isAdminOpen()) return;
+
+    const refreshCurrent = () => {
+      if (currentView === 'file' && currentFilePath) {
+        openFileDetail({ path: currentFilePath }, true);
+      } else {
+        loadFiles(currentPath, { restoreScroll: true });
+      }
+    };
+
+    if (e.key === 'F5') {
+      e.preventDefault();
+      refreshCurrent();
+      return;
+    }
+
+    if (e.key === '?') {
+      e.preventDefault();
+      showShortcutsModal();
+      return;
+    }
+
+    if (e.key === '/' && currentView === 'list') {
+      e.preventDefault();
+      const filterInput = document.getElementById('file-filter');
+      if (filterInput) {
+        filterInput.focus();
+        filterInput.select();
+      }
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && currentView === 'list') {
+      e.preventDefault();
+      toggleSelectAll();
+      return;
+    }
+
+    if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      navigateUp();
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      navigateUp();
+      return;
+    }
+
+    if (currentView === 'file') {
+      const activeTag = document.activeElement && document.activeElement.tagName;
+      if (activeTag !== 'VIDEO' && activeTag !== 'AUDIO') {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          navigateSiblingFile(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          navigateSiblingFile(1);
+          return;
+        }
+      }
+      return;
+    }
+
+    const onInteractive = !!(e.target && e.target.closest && e.target.closest('button, a, [role="button"]'));
+
     switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        moveRowFocus(1);
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        moveRowFocus(-1);
+        break;
+      case 'Enter':
+        if (!onInteractive && getFocusedRowEntry()) {
+          e.preventDefault();
+          openFocusedRow();
+        }
+        break;
+      case ' ':
+        if (!onInteractive && getFocusedRowEntry()) {
+          e.preventDefault();
+          toggleFocusedRowSelection();
+        }
+        break;
       case 'Delete':
-        if (SHARE) break;
-        // Batch delete wins when multiple entries are selected.
+        if (SHARE || !currentWritable) break;
         if (selectedPaths.size > 0) { deleteSelected(); break; }
-        if (selectedFile) handleContextAction('delete', selectedFile);
+        {
+          const target = getFocusedRowEntry() || selectedFile;
+          if (target) handleContextAction('delete', target);
+        }
         break;
       case 'F2':
-        if (selectedFile && !SHARE) handleContextAction('rename', selectedFile);
-        break;
-      case 'F5':
-        e.preventDefault();
-        loadFiles(currentPath);
+        if (SHARE || !currentWritable) break;
+        {
+          const single = selectedPaths.size === 1 ? [...selectedPaths.values()][0] : null;
+          const target = single || getFocusedRowEntry() || selectedFile;
+          if (target) handleContextAction('rename', target);
+        }
         break;
     }
   });
 
-  // Modal overlay click to close
-  document.getElementById('modal-overlay')?.addEventListener('click', (e) => {
-    if (e.target === document.getElementById('modal-overlay')) {
+  // Modal overlay safe click to close (both mousedown and click must target the backdrop)
+  const modalOverlayEl = document.getElementById('modal-overlay');
+  let modalMouseDownTarget = null;
+  modalOverlayEl?.addEventListener('mousedown', (e) => {
+    modalMouseDownTarget = e.target;
+  });
+  modalOverlayEl?.addEventListener('click', (e) => {
+    if (e.target === modalOverlayEl && modalMouseDownTarget === modalOverlayEl) {
       hideModal();
     }
+    modalMouseDownTarget = null;
   });
 
-  // ESC to close topmost overlay (modal -> context menu -> admin panel)
+  // ESC to close topmost overlay (modal -> context menu -> admin panel -> selection -> filter/search -> file view)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    const modalOverlay = document.getElementById('modal-overlay');
-    if (modalOverlay && modalOverlay.style.display !== 'none') {
+    if (isModalOpen()) {
       hideModal();
       return;
     }
@@ -168,21 +321,103 @@ function setupEventListeners() {
       hideContextMenu();
       return;
     }
-    const adminPanel = document.getElementById('admin-panel');
-    if (adminPanel && adminPanel.style.display !== 'none') {
-      adminPanel.style.display = 'none';
+    if (isAdminOpen()) {
+      closeAdminPanel();
+      return;
+    }
+    if (selectedPaths.size > 0) {
+      clearSelection();
+      return;
+    }
+    if (searchMode || (typeof activeFilter === 'string' && activeFilter.length > 0)) {
+      exitSearchMode();
+      return;
+    }
+    if (currentView === 'file') {
+      const editCancel = document.getElementById('edit-cancel');
+      if (editCancel) {
+        editCancel.click();
+        return;
+      }
+      navigate(currentPath, { restoreScroll: true });
     }
   });
 }
 
-function toggleAdminPanel() {
+let adminHideTimer = null;
+
+function isAdminOpen() {
   const panel = document.getElementById('admin-panel');
-  if (panel.style.display === 'none' || !panel.style.display) {
-    panel.style.display = 'flex';
-    // Activate first tab
-    const firstTab = document.querySelector('.admin-tab');
-    if (firstTab) firstTab.click();
-  } else {
+  return !!(panel && panel.classList.contains('is-open') && !panel.classList.contains('is-closing'));
+}
+
+function openAdminPanel(targetTab = null, opts = {}) {
+  const panel = document.getElementById('admin-panel');
+  const backdrop = document.getElementById('admin-backdrop');
+  if (!panel) return;
+  if (adminHideTimer) {
+    clearTimeout(adminHideTimer);
+    adminHideTimer = null;
+  }
+  panel.classList.remove('is-closing');
+  panel.style.display = 'flex';
+  panel.classList.add('is-open');
+  if (backdrop) {
+    backdrop.classList.remove('is-closing');
+    backdrop.style.display = 'block';
+    backdrop.classList.add('is-open');
+  }
+  let tabEl = null;
+  if (targetTab) {
+    tabEl = document.querySelector(`.admin-tab[data-tab="${targetTab}"]`);
+  }
+  if (!tabEl) {
+    tabEl = document.querySelector('.admin-tab.active') || document.querySelector('.admin-tab');
+  }
+  if (tabEl) {
+    document.querySelectorAll('.admin-tab').forEach(t => t.classList.remove('active'));
+    tabEl.classList.add('active');
+    loadAdminPanel(tabEl.dataset.tab, opts);
+  }
+}
+
+function closeAdminPanel(immediate = false) {
+  const panel = document.getElementById('admin-panel');
+  const backdrop = document.getElementById('admin-backdrop');
+  if (!panel) return;
+  if (adminHideTimer) {
+    clearTimeout(adminHideTimer);
+    adminHideTimer = null;
+  }
+  const finishClose = () => {
     panel.style.display = 'none';
+    panel.classList.remove('is-open', 'is-closing');
+    if (backdrop) {
+      backdrop.style.display = 'none';
+      backdrop.classList.remove('is-open', 'is-closing');
+    }
+  };
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (immediate || reduced || panel.style.display === 'none') {
+    finishClose();
+    return;
+  }
+  panel.classList.remove('is-open');
+  panel.classList.add('is-closing');
+  if (backdrop) {
+    backdrop.classList.remove('is-open');
+    backdrop.classList.add('is-closing');
+  }
+  adminHideTimer = setTimeout(() => {
+    adminHideTimer = null;
+    finishClose();
+  }, 120);
+}
+
+function toggleAdminPanel() {
+  if (isAdminOpen()) {
+    closeAdminPanel();
+  } else {
+    openAdminPanel();
   }
 }

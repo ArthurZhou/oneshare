@@ -166,6 +166,7 @@ impl Service<Request<Body>> for ShareProxy {
                     rest.strip_prefix("api/").unwrap_or(""),
                     "me"
                         | "files/list"
+                        | "files/search"
                         | "files/token"
                         | "files/names"
                         | "files/raw"
@@ -942,6 +943,8 @@ async fn main() {
         .route("/auth/logout", post(api::auth::logout))
         .route("/api/me", get(api::auth::me))
         .route("/api/files/list", get(api::files::list))
+        .route("/api/files/search", get(api::files::search))
+        .route("/api/files/create", post(api::files::create_file))
         .route("/api/files/delete", delete(api::files::delete))
         .route("/api/files/rename", put(api::files::rename))
         .route("/api/files/move", put(api::files::mv))
@@ -966,16 +969,22 @@ async fn main() {
         .route("/api/files/share", post(api::share::create_share))
         .route("/api/files/shares", get(api::share::list_shares))
         .route("/api/files/share/{token}", delete(api::share::revoke_share))
+        .route("/api/admin/stats", get(api::admin::get_stats))
+        .route("/api/admin/maintenance/cleanup", post(api::admin::maintenance_cleanup))
         .route("/api/admin/users", get(api::admin::list_users))
+        .route("/api/admin/users/{id}/sessions", delete(api::admin::revoke_user_sessions))
         .route("/api/admin/groups", get(api::admin::list_groups))
         .route("/api/admin/groups", post(api::admin::create_group))
-        .route("/api/admin/groups/{id}", delete(api::admin::delete_group))
+        .route("/api/admin/groups/{id}", put(api::admin::update_group).delete(api::admin::delete_group))
         .route("/api/admin/groups/{id}/members", get(api::admin::list_group_members))
         .route("/api/admin/groups/add-user", post(api::admin::add_user_to_group))
         .route("/api/admin/groups/remove-user", post(api::admin::remove_user_from_group))
         .route("/api/admin/acl", get(api::admin::list_acl))
         .route("/api/admin/acl", post(api::admin::set_acl))
-        .route("/api/admin/acl/{id}", delete(api::admin::remove_acl))
+        .route("/api/admin/acl/check", get(api::admin::check_acl))
+        .route("/api/admin/acl/{id}", put(api::admin::update_acl).delete(api::admin::remove_acl))
+        .route("/api/admin/trash", get(api::admin::list_trash).delete(api::admin::delete_trash))
+        .route("/api/admin/trash/restore", post(api::admin::restore_trash))
         .route("/api/admin/audit", get(api::admin::list_audit))
         .route("/api/admin/audit", delete(api::admin::clear_audit))
         // Frontend bootstrap config: tells the browser what URL prefix the app
